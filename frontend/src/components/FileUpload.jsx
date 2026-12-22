@@ -23,6 +23,34 @@ const OUTLINE_PRESETS = [
   { label: 'Red', value: '#dc2626' }
 ];
 
+function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
+  const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
+  if (baseRows === baseCols) return [baseRows, baseCols];
+
+  if (gridLayout === 'vertical') return [baseRows, baseCols];
+  if (gridLayout === 'horizontal') return [baseCols, baseRows];
+
+  const availW = gutterMargin === 'none' ? sheetW : sheetW - 36;
+  const printableW = Math.max(20, availW - 2 * pageMargin);
+  const printableH = Math.max(20, sheetH - 2 * pageMargin);
+  const safeRefW = refW > 0 ? refW : 16;
+  const safeRefH = refH > 0 ? refH : 9;
+
+  const calcScale = (r, c) => {
+    const cw = Math.max(10, (printableW - (c - 1) * slideGap) / c);
+    const ch = Math.max(10, (printableH - (r - 1) * slideGap) / r);
+    return Math.min(cw / safeRefW, ch / safeRefH);
+  };
+
+  const scaleV = calcScale(baseRows, baseCols);
+  const scaleH = calcScale(baseCols, baseRows);
+
+  if (Math.abs(scaleV - scaleH) < 1e-6) {
+    return orientation === 'landscape' ? [baseCols, baseRows] : [baseRows, baseCols];
+  }
+  return scaleV > scaleH ? [baseRows, baseCols] : [baseCols, baseRows];
+}
+
 export function FileUpload() {
   const [files, setFiles] = useState([]);
   const [isGlobalProcessing, setIsGlobalProcessing] = useState(false);
@@ -35,6 +63,7 @@ export function FileUpload() {
   const [paperSize, setPaperSize] = useState('a4');
   const [nUp, setNUp] = useState(1);
   const [orientation, setOrientation] = useState('portrait');
+  const [gridLayout, setGridLayout] = useState('auto');
   const [gutterMargin, setGutterMargin] = useState('none');
   const [pageMargin, setPageMargin] = useState(10);
   const [slideGap, setSlideGap] = useState(6);
@@ -43,6 +72,7 @@ export function FileUpload() {
 
   const [pdfJsLoaded, setPdfJsLoaded] = useState(false);
   const [pageMaps, setPageMaps] = useState({});
+  const [fileAspects, setFileAspects] = useState({});
   const [activeModalFile, setActiveModalFile] = useState(null);
 
   const [splitStart, setSplitStart] = useState('');
@@ -197,6 +227,9 @@ export function FileUpload() {
         for (let i = 1; i <= totalPages; i++) {
           const page = await pdf.getPage(i);
           const viewport = page.getViewport({ scale: 0.3 });
+          if (i === 1) {
+            setFileAspects(prev => ({ ...prev, [id]: { w: viewport.width, h: viewport.height } }));
+          }
           const canvas = document.createElement('canvas');
           const context = canvas.getContext('2d');
           canvas.height = viewport.height;
@@ -228,11 +261,13 @@ export function FileUpload() {
   const removeFile = (id) => {
     setFiles(prev => prev.filter(f => f.id !== id));
     setPageMaps(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
+    setFileAspects(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
   };
 
   const handleClearQueue = () => {
     setFiles([]);
     setPageMaps({});
+    setFileAspects({});
     setActiveModalFile(null);
   };
 
@@ -286,6 +321,7 @@ export function FileUpload() {
     formData.append('paper_size', paperSize);
     formData.append('n_up', nUp);
     formData.append('orientation', orientation);
+    formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
     formData.append('page_margin', pageMargin);
@@ -340,6 +376,7 @@ export function FileUpload() {
     formData.append('paper_size', paperSize);
     formData.append('n_up', nUp);
     formData.append('orientation', orientation);
+    formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
     formData.append('page_margin', pageMargin);
@@ -402,11 +439,14 @@ export function FileUpload() {
 
   const selectedPaper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
+  const hasGridFlip = baseRows !== baseCols;
   const isLandscapePreview = orientation === 'landscape';
-  const previewRows = isLandscapePreview ? baseCols : baseRows;
-  const previewCols = isLandscapePreview ? baseRows : baseCols;
   const sheetW = isLandscapePreview ? selectedPaper.h : selectedPaper.w;
   const sheetH = isLandscapePreview ? selectedPaper.w : selectedPaper.h;
+  const activeAspect = (files[0] && fileAspects[files[0].id]) || { w: 16, h: 9 };
+  const [previewRows, previewCols] = resolveGridDimensions(
+    nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, activeAspect.w, activeAspect.h
+  );
   const previewScale = 110 / Math.max(sheetW, sheetH);
   const previewWidthPx = Math.round(sheetW * previewScale);
   const previewHeightPx = Math.round(sheetH * previewScale);
@@ -574,11 +614,55 @@ export function FileUpload() {
             </h4>
             <p className="text-[11px] text-gray-400 mt-0.5">
               <span className="font-bold text-gray-600 dark:text-slate-300">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-500">{nUp}-Up</span>
+              {hasGridFlip && ` (${previewCols}×${previewRows}${gridLayout === 'auto' ? ' Auto-Fit' : ''})`}
               {` · ${pageMargin}pt margin`}
               {nUp > 1 && ` · ${slideGap}pt gap`}
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
               {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
             </p>
+            {hasGridFlip && (
+              <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
+                <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('auto')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'auto'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  Auto (Best Fit)
+                </button>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('vertical')}
+                  title={`${baseCols} across × ${baseRows} down`}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'vertical'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  {baseCols} × {baseRows}
+                </button>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('horizontal')}
+                  title={`${baseRows} across × ${baseCols} down`}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'horizontal'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  {baseRows} × {baseCols}
+                </button>
+              </div>
+            )}
           </div>
           <div
             className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden"

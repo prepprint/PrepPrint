@@ -121,13 +121,42 @@ def parse_page_indices(pages_str, total_pages):
     return indices
 
 
+def resolve_grid_dimensions(
+    n_up, orientation, grid_layout, printable_w, printable_h, slide_gap, ref_w, ref_h
+):
+    base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
+    if base_rows == base_cols:
+        return base_rows, base_cols
+
+    mode = (grid_layout or 'auto').strip().lower()
+    if mode == 'vertical':
+        return base_rows, base_cols
+    if mode == 'horizontal':
+        return base_cols, base_rows
+
+    # Auto Smart-Fit: test both orientations and pick whichever gives larger slides
+    safe_ref_w = ref_w if ref_w > 0 else 16.0
+    safe_ref_h = ref_h if ref_h > 0 else 9.0
+
+    def calc_scale(r, c):
+        cw = max(10.0, (printable_w - (c - 1) * slide_gap) / c)
+        ch = max(10.0, (printable_h - (r - 1) * slide_gap) / r)
+        return min(cw / safe_ref_w, ch / safe_ref_h)
+
+    scale_v = calc_scale(base_rows, base_cols)
+    scale_h = calc_scale(base_cols, base_rows)
+
+    if abs(scale_v - scale_h) < 1e-6:
+        return (base_cols, base_rows) if orientation == 'landscape' else (base_rows, base_cols)
+    return (base_rows, base_cols) if scale_v > scale_h else (base_cols, base_rows)
+
+
 def get_grid_layout(
     n_up, orientation, paper_size='a4', page_margin=10, slide_gap=6,
-    gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0
+    gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0,
+    grid_layout='auto'
 ):
     page_w, page_h = get_paper_dimensions(paper_size, orientation)
-    base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
-    rows, cols = (base_cols, base_rows) if orientation == "landscape" else (base_rows, base_cols)
 
     avail_w = page_w
     h_offset = 0
@@ -139,6 +168,10 @@ def get_grid_layout(
 
     printable_w = max(20.0, avail_w - (2 * page_margin))
     printable_h = max(20.0, page_h - (2 * page_margin))
+
+    rows, cols = resolve_grid_dimensions(
+        n_up, orientation, grid_layout, printable_w, printable_h, slide_gap, ref_w, ref_h
+    )
 
     max_cell_w = max(10.0, (printable_w - (cols - 1) * slide_gap) / cols)
     max_cell_h = max(10.0, (printable_h - (rows - 1) * slide_gap) / rows)
@@ -199,7 +232,7 @@ def finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up):
 def process_pdf_pages(
     doc, page_indices, n_up, orientation, gutter_type, out_doc,
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=6,
-    show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
+    show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
     current_rect_idx=0, new_page=None, active_grid_rects=None
 ):
 
@@ -208,7 +241,7 @@ def process_pdf_pages(
         grid_rects, max_per_page, target_w, target_h = get_grid_layout(
             n_up, orientation, paper_size=paper_size, page_margin=page_margin,
             slide_gap=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet,
-            ref_w=ref_w, ref_h=ref_h
+            ref_w=ref_w, ref_h=ref_h, grid_layout=grid_layout
         )
         new_p = out_doc.new_page(width=target_w, height=target_h)
         return new_p, grid_rects, max_per_page
@@ -272,6 +305,7 @@ def process_pdf_endpoint():
     n_up = int(request.form.get('n_up', 1))
     orientation = request.form.get('orientation', 'portrait')
     paper_size = request.form.get('paper_size', 'a4')
+    grid_layout = request.form.get('grid_layout', 'auto')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
@@ -292,7 +326,8 @@ def process_pdf_endpoint():
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
             paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
-            slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb
+            slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
+            grid_layout=grid_layout
         )
 
         finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
@@ -332,6 +367,7 @@ def merge_pdfs_endpoint():
     n_up = int(request.form.get('n_up', 1))
     orientation = request.form.get('orientation', 'portrait')
     paper_size = request.form.get('paper_size', 'a4')
+    grid_layout = request.form.get('grid_layout', 'auto')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
@@ -355,8 +391,8 @@ def merge_pdfs_endpoint():
                         doc, page_indices, n_up, orientation, gutter_type, out_doc,
                         paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
                         slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
-                        current_rect_idx=global_rect_idx, new_page=global_active_page,
-                        active_grid_rects=global_grid_rects
+                        grid_layout=grid_layout, current_rect_idx=global_rect_idx,
+                        new_page=global_active_page, active_grid_rects=global_grid_rects
                     )
             finally:
                 doc.close()
