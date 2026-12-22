@@ -40,13 +40,29 @@ generation_config = {
 }
 model = genai.GenerativeModel("gemini-1.5-flash", generation_config=generation_config)
 
-A4_PORTRAIT_W = 595
-A4_PORTRAIT_H = 842
+# Standard paper dimensions in PDF points (portrait: width, height; 72 pt = 1 inch)
+PAPER_SIZES = {
+    'a4': (595.28, 841.89),
+    'letter': (612.0, 792.0),
+    'legal': (612.0, 1008.0),
+    'a5': (419.53, 595.28),
+    'b5': (498.90, 708.66),
+    'a3': (841.89, 1190.55),
+    '4x6': (288.0, 432.0),
+}
 
 PORTRAIT_GRID_MAP = {
     1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2),
     6: (3, 2), 8: (4, 2), 9: (3, 3), 12: (4, 3), 16: (4, 4)
 }
+
+
+def get_paper_dimensions(paper_size='a4', orientation='portrait'):
+    key = (paper_size or 'a4').strip().lower()
+    w, h = PAPER_SIZES.get(key, PAPER_SIZES['a4'])
+    if orientation == 'landscape':
+        return h, w
+    return w, h
 
 
 def cleanup_temp_file(path):
@@ -105,14 +121,13 @@ def parse_page_indices(pages_str, total_pages):
     return indices
 
 
-def get_grid_layout(n_up, orientation, page_margin=10, slide_gap=6, gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0):
-    if orientation == "landscape":
-        page_w, page_h = A4_PORTRAIT_H, A4_PORTRAIT_W
-        base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
-        rows, cols = base_cols, base_rows
-    else:
-        page_w, page_h = A4_PORTRAIT_W, A4_PORTRAIT_H
-        rows, cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
+def get_grid_layout(
+    n_up, orientation, paper_size='a4', page_margin=10, slide_gap=6,
+    gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0
+):
+    page_w, page_h = get_paper_dimensions(paper_size, orientation)
+    base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
+    rows, cols = (base_cols, base_rows) if orientation == "landscape" else (base_rows, base_cols)
 
     avail_w = page_w
     h_offset = 0
@@ -183,15 +198,17 @@ def finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up):
 
 def process_pdf_pages(
     doc, page_indices, n_up, orientation, gutter_type, out_doc,
-    do_invert=True, page_margin=10, slide_gap=6, show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
+    paper_size='a4', do_invert=True, page_margin=10, slide_gap=6,
+    show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
     current_rect_idx=0, new_page=None, active_grid_rects=None
 ):
 
     def create_new_page(ref_w, ref_h):
         is_odd_sheet = (len(out_doc) % 2 == 0)
         grid_rects, max_per_page, target_w, target_h = get_grid_layout(
-            n_up, orientation, page_margin=page_margin, slide_gap=slide_gap,
-            gutter_type=gutter_type, is_odd_page=is_odd_sheet, ref_w=ref_w, ref_h=ref_h
+            n_up, orientation, paper_size=paper_size, page_margin=page_margin,
+            slide_gap=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet,
+            ref_w=ref_w, ref_h=ref_h
         )
         new_p = out_doc.new_page(width=target_w, height=target_h)
         return new_p, grid_rects, max_per_page
@@ -207,53 +224,34 @@ def process_pdf_pages(
         slide_w = page.rect.width
         slide_h = page.rect.height
 
-        if n_up == 1:
-            is_odd = (len(out_doc) % 2 == 0)
-            gutter_extra = 36 if gutter_type in ('left', 'alternating') else 0
-            gutter_left = 36 if (gutter_type == 'left' or (gutter_type == 'alternating' and is_odd)) else 0
+        if new_page is None or grid_rects is None:
+            new_page, grid_rects, max_per_page = create_new_page(slide_w, slide_h)
+            current_rect_idx = 0
 
-            sheet_w = slide_w + (2 * page_margin) + gutter_extra
-            sheet_h = slide_h + (2 * page_margin)
-            sheet_page = out_doc.new_page(width=sheet_w, height=sheet_h)
+        target_rect = grid_rects[current_rect_idx]
 
-            x0 = page_margin + gutter_left
-            y0 = page_margin
-            render_rect = fitz.Rect(x0, y0, x0 + slide_w, y0 + slide_h)
+        scale = min(target_rect.width / slide_w, target_rect.height / slide_h)
+        fit_w = slide_w * scale
+        fit_h = slide_h * scale
+        dx = (target_rect.width - fit_w) / 2.0
+        dy = (target_rect.height - fit_h) / 2.0
 
-            sheet_page.show_pdf_page(render_rect, doc, page_num)
-            apply_inversion_and_outline(sheet_page, render_rect, do_invert, show_outline, outline_rgb)
+        render_rect = fitz.Rect(
+            target_rect.x0 + dx,
+            target_rect.y0 + dy,
+            target_rect.x0 + dx + fit_w,
+            target_rect.y0 + dy + fit_h
+        )
 
-        else:
-            if new_page is None or grid_rects is None:
-                new_page, grid_rects, max_per_page = create_new_page(slide_w, slide_h)
-                current_rect_idx = 0
+        new_page.show_pdf_page(render_rect, doc, page_num)
+        apply_inversion_and_outline(new_page, render_rect, do_invert, show_outline, outline_rgb)
 
-            target_rect = grid_rects[current_rect_idx]
+        current_rect_idx += 1
+        if current_rect_idx >= max_per_page:
+            current_rect_idx = 0
+            new_page = None
+            grid_rects = None
 
-            scale = min(target_rect.width / slide_w, target_rect.height / slide_h)
-            fit_w = slide_w * scale
-            fit_h = slide_h * scale
-            dx = (target_rect.width - fit_w) / 2.0
-            dy = (target_rect.height - fit_h) / 2.0
-
-            render_rect = fitz.Rect(
-                target_rect.x0 + dx,
-                target_rect.y0 + dy,
-                target_rect.x0 + dx + fit_w,
-                target_rect.y0 + dy + fit_h
-            )
-
-            new_page.show_pdf_page(render_rect, doc, page_num)
-            apply_inversion_and_outline(new_page, render_rect, do_invert, show_outline, outline_rgb)
-
-            current_rect_idx += 1
-            if current_rect_idx >= max_per_page:
-                current_rect_idx = 0
-                new_page = None
-                grid_rects = None
-
-    if n_up == 1:
-        return 0, None, None
     return current_rect_idx, new_page, grid_rects
 
 
@@ -273,6 +271,7 @@ def process_pdf_endpoint():
     pages_to_keep_str = request.form.get('pages_to_keep', '')
     n_up = int(request.form.get('n_up', 1))
     orientation = request.form.get('orientation', 'portrait')
+    paper_size = request.form.get('paper_size', 'a4')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
@@ -292,8 +291,8 @@ def process_pdf_endpoint():
         out_doc = fitz.open()
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
-            do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
-            show_outline=show_outline, outline_rgb=outline_rgb
+            paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
+            slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb
         )
 
         finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
@@ -332,6 +331,7 @@ def merge_pdfs_endpoint():
     page_maps = request.form.getlist('page_maps')
     n_up = int(request.form.get('n_up', 1))
     orientation = request.form.get('orientation', 'portrait')
+    paper_size = request.form.get('paper_size', 'a4')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
@@ -353,8 +353,8 @@ def merge_pdfs_endpoint():
                 if page_indices:
                     global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
                         doc, page_indices, n_up, orientation, gutter_type, out_doc,
-                        do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
-                        show_outline=show_outline, outline_rgb=outline_rgb,
+                        paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
+                        slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
                         current_rect_idx=global_rect_idx, new_page=global_active_page,
                         active_grid_rects=global_grid_rects
                     )
@@ -664,23 +664,25 @@ def scan_export_pdf():
         if not files:
             return jsonify({"error": "No files provided"}), 400
 
+        paper_size = request.form.get('paper_size', 'a4')
+        page_w, page_h = get_paper_dimensions(paper_size, 'portrait')
+
         doc = fitz.open()
-        A4_W, A4_H = 595.28, 841.89
 
         for file in files:
             img_bytes = file.read()
-            page = doc.new_page(width=A4_W, height=A4_H)
+            page = doc.new_page(width=page_w, height=page_h)
             with Image.open(io.BytesIO(img_bytes)) as img:
                 img_w, img_h = img.width, img.height
             img_ratio = img_w / img_h
-            page_ratio = A4_W / A4_H
+            page_ratio = page_w / page_h
 
             if img_ratio > page_ratio:
-                new_w, new_h = A4_W, A4_W / img_ratio
+                new_w, new_h = page_w, page_w / img_ratio
             else:
-                new_h, new_w = A4_H, A4_H * img_ratio
+                new_h, new_w = page_h, page_h * img_ratio
 
-            x, y = (A4_W - new_w) / 2, (A4_H - new_h) / 2
+            x, y = (page_w - new_w) / 2, (page_h - new_h) / 2
             page.insert_image(fitz.Rect(x, y, x + new_w, y + new_h), stream=img_bytes)
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
@@ -707,6 +709,9 @@ def scan_generate_id_layout():
     out_doc = None
     try:
         grid_format = request.form.get('grid_format', '1x2')
+        paper_size = request.form.get('paper_size', 'a4')
+        page_w, page_h = get_paper_dimensions(paper_size, 'portrait')
+
         try:
             parts = grid_format.lower().split('x')
             cols = max(1, min(6, int(parts[0])))
@@ -717,11 +722,11 @@ def scan_generate_id_layout():
         total_slots = cols * rows
         margin = 20
         gap = 12
-        cell_w = (A4_PORTRAIT_W - (2 * margin) - ((cols - 1) * gap)) / cols
-        cell_h = (A4_PORTRAIT_H - (2 * margin) - ((rows - 1) * gap)) / rows
+        cell_w = (page_w - (2 * margin) - ((cols - 1) * gap)) / cols
+        cell_h = (page_h - (2 * margin) - ((rows - 1) * gap)) / rows
 
         out_doc = fitz.open()
-        page = out_doc.new_page(width=A4_PORTRAIT_W, height=A4_PORTRAIT_H)
+        page = out_doc.new_page(width=page_w, height=page_h)
 
         placed_any = False
         for idx in range(total_slots):
@@ -782,7 +787,7 @@ def scan_generate_id_layout():
         out_doc = None
         gc.collect()
 
-        return send_and_cleanup_pdf(temp_path, "PrepPrint_ID_Layout.pdf")
+        return send_and_cleanup_pdf(temp_path, f"PrepPrint_ID_Layout_{paper_size.upper()}.pdf")
     except Exception as e:
         if out_doc is not None:
             out_doc.close()
@@ -801,17 +806,24 @@ def generate_passport_sheet():
         file = request.files['file']
         img_bytes = file.read()
 
-        doc = fitz.open()
-        PAPER_W, PAPER_H = 288, 432
+        paper_size = request.form.get('paper_size', 'a4')
+        paper_w, paper_h = get_paper_dimensions(paper_size, 'portrait')
+
+        # Standard 35 x 45 mm passport photo in PDF points
         PHOTO_W, PHOTO_H = 99, 127
+        min_gap = 12
 
-        page = doc.new_page(width=PAPER_W, height=PAPER_H)
+        cols = max(1, int((paper_w - min_gap) // (PHOTO_W + min_gap)))
+        rows = max(1, int((paper_h - min_gap) // (PHOTO_H + min_gap)))
 
-        margin_x = (PAPER_W - (2 * PHOTO_W)) / 3
-        margin_y = (PAPER_H - (3 * PHOTO_H)) / 4
+        doc = fitz.open()
+        page = doc.new_page(width=paper_w, height=paper_h)
 
-        for row in range(3):
-            for col in range(2):
+        margin_x = (paper_w - (cols * PHOTO_W)) / (cols + 1)
+        margin_y = (paper_h - (rows * PHOTO_H)) / (rows + 1)
+
+        for row in range(rows):
+            for col in range(cols):
                 x0 = margin_x + col * (PHOTO_W + margin_x)
                 y0 = margin_y + row * (PHOTO_H + margin_y)
                 rect = fitz.Rect(x0, y0, x0 + PHOTO_W, y0 + PHOTO_H)
@@ -827,7 +839,7 @@ def generate_passport_sheet():
         doc = None
         gc.collect()
 
-        return send_and_cleanup_pdf(temp_path, "Passport_Print_Sheet_4x6.pdf")
+        return send_and_cleanup_pdf(temp_path, f"Passport_Print_Sheet_{paper_size.upper()}.pdf")
     except Exception as e:
         if doc is not None:
             doc.close()

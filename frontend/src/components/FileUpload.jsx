@@ -7,6 +7,15 @@ const PORTRAIT_GRID_MAP = {
   6: [3, 2], 8: [4, 2], 9: [3, 3], 12: [4, 3], 16: [4, 4]
 };
 
+const PAPER_SIZES = {
+  a4: { label: 'A4', desc: 'A4 (210 × 297 mm)', w: 595.28, h: 841.89 },
+  letter: { label: 'US Letter', desc: 'US Letter (8.5 × 11 in)', w: 612.0, h: 792.0 },
+  legal: { label: 'Legal', desc: 'Legal / Foolscap (8.5 × 14 in)', w: 612.0, h: 1008.0 },
+  a5: { label: 'A5', desc: 'A5 (148 × 210 mm — Booklet)', w: 419.53, h: 595.28 },
+  b5: { label: 'B5', desc: 'B5 (176 × 250 mm — Notebook)', w: 498.90, h: 708.66 },
+  a3: { label: 'A3', desc: 'A3 (297 × 420 mm — Large)', w: 841.89, h: 1190.55 }
+};
+
 const OUTLINE_PRESETS = [
   { label: 'Black', value: '#000000' },
   { label: 'Gray', value: '#64748b' },
@@ -23,6 +32,7 @@ export function FileUpload() {
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
+  const [paperSize, setPaperSize] = useState('a4');
   const [nUp, setNUp] = useState(1);
   const [orientation, setOrientation] = useState('portrait');
   const [gutterMargin, setGutterMargin] = useState('none');
@@ -273,6 +283,7 @@ export function FileUpload() {
     formData.append('file', currentFile);
     formData.append('watermark', watermark);
     formData.append('pages_to_keep', explicitPages);
+    formData.append('paper_size', paperSize);
     formData.append('n_up', nUp);
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
@@ -326,6 +337,7 @@ export function FileUpload() {
     const formData = new FormData();
     files.forEach(f => formData.append('files', f.file));
     formData.append('watermark', watermark);
+    formData.append('paper_size', paperSize);
     formData.append('n_up', nUp);
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
@@ -388,56 +400,73 @@ export function FileUpload() {
   const hasFiles = files.length > 0;
   const allCompleted = hasFiles && files.every(f => f.status === 'success');
 
+  const selectedPaper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
-  const isLandscapePreview = nUp > 1 && orientation === 'landscape';
+  const isLandscapePreview = orientation === 'landscape';
   const previewRows = isLandscapePreview ? baseCols : baseRows;
   const previewCols = isLandscapePreview ? baseRows : baseCols;
+  const sheetW = isLandscapePreview ? selectedPaper.h : selectedPaper.w;
+  const sheetH = isLandscapePreview ? selectedPaper.w : selectedPaper.h;
+  const previewScale = 110 / Math.max(sheetW, sheetH);
+  const previewWidthPx = Math.round(sheetW * previewScale);
+  const previewHeightPx = Math.round(sheetH * previewScale);
   const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
   const previewGapPx = Math.round(slideGap / 3);
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4">
       {/* Row 1: Core Print Controls */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Watermark Text</label>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Watermark Text</label>
           <input
             type="text" value={watermark} onChange={(e) => setWatermark(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Layout Optimization</label>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Paper Size</label>
+          <select
+            value={paperSize} onChange={(e) => setPaperSize(e.target.value)} disabled={isGlobalProcessing}
+            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
+          >
+            {Object.entries(PAPER_SIZES).map(([key, info]) => (
+              <option key={key} value={key}>{info.desc}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slides per Page</label>
           <select
             value={nUp} onChange={(e) => setNUp(parseInt(e.target.value))} disabled={isGlobalProcessing}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
+            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
           >
-            <option value="1">1 Slide per page (Standard)</option>
-            <option value="2">2 Slides per A4 Page</option>
-            <option value="3">3 Slides per A4 Page (Notes Setup)</option>
-            <option value="4">4 Slides per A4 Page</option>
-            <option value="6">6 Slides per A4 Page</option>
-            <option value="8">8 Slides per A4 Page</option>
-            <option value="9">9 Slides per A4 Page</option>
-            <option value="12">12 Slides per A4 Page</option>
-            <option value="16">16 Slides per A4 Page</option>
+            <option value="1">1 Slide per page</option>
+            <option value="2">2 Slides per page</option>
+            <option value="3">3 Slides (Notes Setup)</option>
+            <option value="4">4 Slides per page</option>
+            <option value="6">6 Slides per page</option>
+            <option value="8">8 Slides per page</option>
+            <option value="9">9 Slides per page</option>
+            <option value="12">12 Slides per page</option>
+            <option value="16">16 Slides per page</option>
           </select>
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Page Orientation</label>
           <select
-            value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing || nUp === 1}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
+            value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing}
+            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
           >
-            <option value="portrait">Portrait View (Vertical)</option>
-            <option value="landscape">Landscape View (Wide)</option>
+            <option value="portrait">Portrait (Vertical)</option>
+            <option value="landscape">Landscape (Wide)</option>
           </select>
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
           <div
             onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
-            className={`w-full flex items-center justify-between px-4 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
+            className={`w-full flex items-center justify-between px-3 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
           >
             <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
             <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
@@ -544,7 +573,7 @@ export function FileUpload() {
               <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
             </h4>
             <p className="text-[11px] text-gray-400 mt-0.5">
-              A4 Sheet · <span className="font-bold text-blue-500">{nUp}-Up</span>
+              <span className="font-bold text-gray-600 dark:text-slate-300">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-500">{nUp}-Up</span>
               {` · ${pageMargin}pt margin`}
               {nUp > 1 && ` · ${slideGap}pt gap`}
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
@@ -554,8 +583,8 @@ export function FileUpload() {
           <div
             className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden"
             style={{
-              width: isLandscapePreview ? '110px' : '78px',
-              height: isLandscapePreview ? '78px' : '110px',
+              width: `${previewWidthPx}px`,
+              height: `${previewHeightPx}px`,
               paddingTop: `${previewMarginPx}px`,
               paddingBottom: `${previewMarginPx}px`,
               paddingRight: `${previewMarginPx}px`,
