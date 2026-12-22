@@ -26,7 +26,8 @@ export function FileUpload() {
   const [nUp, setNUp] = useState(1);
   const [orientation, setOrientation] = useState('portrait');
   const [gutterMargin, setGutterMargin] = useState('none');
-  const [slideGap, setSlideGap] = useState(4);
+  const [pageMargin, setPageMargin] = useState(10);
+  const [slideGap, setSlideGap] = useState(6);
   const [showOutline, setShowOutline] = useState(true);
   const [outlineColor, setOutlineColor] = useState('#000000');
 
@@ -191,7 +192,6 @@ export function FileUpload() {
           canvas.height = viewport.height;
           canvas.width = viewport.width;
           await page.render({ canvasContext: context, viewport: viewport }).promise;
-          // Compressed JPEG keeps RAM usage low on 50+ page PDFs
           pagesArray.push({ index: i - 1, displayNum: i, thumbnail: canvas.toDataURL('image/jpeg', 0.65), keep: true });
         }
         setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
@@ -271,6 +271,7 @@ export function FileUpload() {
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
     formData.append('outline_color', outlineColor);
@@ -323,6 +324,7 @@ export function FileUpload() {
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
     formData.append('outline_color', outlineColor);
@@ -379,12 +381,12 @@ export function FileUpload() {
   const hasFiles = files.length > 0;
   const allCompleted = hasFiles && files.every(f => f.status === 'success');
 
-  // Exact match to app.py get_grid_layout()
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
   const isLandscapePreview = nUp > 1 && orientation === 'landscape';
   const previewRows = isLandscapePreview ? baseCols : baseRows;
   const previewCols = isLandscapePreview ? baseRows : baseCols;
-  const previewGapPx = slideGap === 0 ? '0px' : slideGap <= 4 ? '2px' : slideGap <= 10 ? '4px' : '6px';
+  const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
+  const previewGapPx = Math.round(slideGap / 3);
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4">
@@ -438,45 +440,68 @@ export function FileUpload() {
         </div>
       </div>
 
-      {/* Row 2: Spiral Margin, Slide Gap, and Outline Controls */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      {/* Row 2: Customizable Margins, Slide Gap, Spiral Binding & Outline Color */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Spiral Binding Margin</label>
           <select
             value={gutterMargin} onChange={(e) => setGutterMargin(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
+            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer text-sm"
           >
             <option value="none">None (Full Width)</option>
             <option value="left">Left Spiral Margin</option>
-            <option value="alternating">Alternating (Double-Sided Print)</option>
+            <option value="alternating">Alternating (Double-Sided)</option>
           </select>
         </div>
 
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slide Gap (Margins)</label>
-          <select
-            value={slideGap} onChange={(e) => setSlideGap(Number(e.target.value))} disabled={isGlobalProcessing || nUp === 1}
-            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
-          >
-            <option value="0">Seamless (0 pt — Max Size)</option>
-            <option value="4">Tight (4 pt — Recommended)</option>
-            <option value="10">Normal (10 pt)</option>
-            <option value="18">Wide (18 pt — Extra Note Space)</option>
-          </select>
+        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
+          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+            <span>Page Margins</span>
+            <span className="text-blue-600 dark:text-blue-400 font-bold">{pageMargin} pt</span>
+          </div>
+          <input
+            type="range" min="0" max="40" step="2" value={pageMargin}
+            disabled={isGlobalProcessing}
+            onChange={(e) => setPageMargin(Number(e.target.value))}
+            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+          />
+          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
+            <span>0 pt (Edge)</span>
+            <span>40 pt (Wide)</span>
+          </div>
         </div>
 
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slide Outline &amp; Color</label>
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
+        <div className={`p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 ${nUp === 1 ? 'opacity-50' : ''}`}>
+          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+            <span>Gap Between Slides</span>
+            <span className="text-blue-600 dark:text-blue-400 font-bold">{slideGap} pt</span>
+          </div>
+          <input
+            type="range" min="0" max="30" step="2" value={slideGap}
+            disabled={isGlobalProcessing || nUp === 1}
+            onChange={(e) => setSlideGap(Number(e.target.value))}
+            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
+          />
+          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
+            <span>0 pt (Touch)</span>
+            <span>30 pt (Spaced)</span>
+          </div>
+        </div>
+
+        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 flex flex-col justify-between">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">Slide Outline</span>
             <button
               type="button"
               disabled={isGlobalProcessing}
               onClick={() => setShowOutline(!showOutline)}
-              className={`px-2.5 py-1 rounded text-xs font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
+              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
             >
               {showOutline ? 'ON' : 'OFF'}
             </button>
-            <div className={`flex items-center gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
+          </div>
+          <div className={`flex items-center justify-between gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
+            <div className="flex items-center gap-1.5">
               {OUTLINE_PRESETS.map(preset => (
                 <button
                   key={preset.value}
@@ -484,19 +509,22 @@ export function FileUpload() {
                   title={preset.label}
                   disabled={isGlobalProcessing}
                   onClick={() => setOutlineColor(preset.value)}
-                  className={`w-5 h-5 rounded-full border border-gray-300 dark:border-gray-600 transition-transform ${outlineColor === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
+                  className={`w-5 h-5 rounded-full border-2 border-gray-400 dark:border-gray-500 transition-transform ${outlineColor.toLowerCase() === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
                   style={{ backgroundColor: preset.value }}
                 />
               ))}
+            </div>
+            <label className="flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:border-blue-500">
+              <span className="w-3 h-3 rounded-full border border-gray-400 inline-block" style={{ backgroundColor: outlineColor }} />
+              <span>Custom</span>
               <input
                 type="color"
-                title="Custom Outline Color"
                 value={outlineColor}
                 disabled={isGlobalProcessing}
                 onChange={(e) => setOutlineColor(e.target.value)}
-                className="w-6 h-6 p-0 border-0 bg-transparent cursor-pointer"
+                className="sr-only"
               />
-            </div>
+            </label>
           </div>
         </div>
       </div>
@@ -510,17 +538,21 @@ export function FileUpload() {
             </h4>
             <p className="text-[11px] text-gray-400 mt-0.5">
               A4 Sheet · <span className="font-bold text-blue-500">{nUp}-Up</span>
+              {` · ${pageMargin}pt margin`}
               {nUp > 1 && ` · ${slideGap}pt gap`}
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
-              {showOutline ? ' · Outlined' : ' · No border'}
+              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
             </p>
           </div>
           <div
-            className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 p-1.5 flex items-center justify-center relative overflow-hidden"
+            className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden"
             style={{
               width: isLandscapePreview ? '110px' : '78px',
               height: isLandscapePreview ? '78px' : '110px',
-              paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? '12px' : '6px'
+              paddingTop: `${previewMarginPx}px`,
+              paddingBottom: `${previewMarginPx}px`,
+              paddingRight: `${previewMarginPx}px`,
+              paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? `${previewMarginPx + 8}px` : `${previewMarginPx}px`
             }}
           >
             {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
@@ -531,7 +563,7 @@ export function FileUpload() {
             <div
               className="w-full h-full grid transition-all duration-200"
               style={{
-                gap: nUp === 1 ? '0px' : previewGapPx,
+                gap: nUp === 1 ? '0px' : `${previewGapPx}px`,
                 gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
                 gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
               }}
@@ -541,7 +573,7 @@ export function FileUpload() {
                   key={idx}
                   className="bg-blue-500/15 dark:bg-blue-500/10 rounded-[2px] flex items-center justify-center relative"
                   style={{
-                    border: showOutline ? `1px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
+                    border: showOutline ? `1.5px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
                   }}
                 >
                   <span className="text-[8px] font-black text-blue-600/70 dark:text-blue-400/70">{idx + 1}</span>

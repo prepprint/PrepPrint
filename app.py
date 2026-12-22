@@ -105,7 +105,7 @@ def parse_page_indices(pages_str, total_pages):
     return indices
 
 
-def get_grid_layout(n_up, orientation, padding=4, gutter_type='none', is_odd_page=True):
+def get_grid_layout(n_up, orientation, page_margin=10, slide_gap=6, gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0):
     if orientation == "landscape":
         page_w, page_h = A4_PORTRAIT_H, A4_PORTRAIT_W
         base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
@@ -122,15 +122,31 @@ def get_grid_layout(n_up, orientation, padding=4, gutter_type='none', is_odd_pag
     elif gutter_type == 'alternating':
         avail_w, h_offset = page_w - 36, 36 if is_odd_page else 0
 
-    cell_w = (avail_w - (cols + 1) * padding) / cols
-    cell_h = (page_h - (rows + 1) * padding) / rows
+    printable_w = max(20.0, avail_w - (2 * page_margin))
+    printable_h = max(20.0, page_h - (2 * page_margin))
+
+    max_cell_w = max(10.0, (printable_w - (cols - 1) * slide_gap) / cols)
+    max_cell_h = max(10.0, (printable_h - (rows - 1) * slide_gap) / rows)
+
+    # Pack slides tightly using true aspect ratio so horizontal & vertical gaps match slide_gap exactly
+    safe_ref_w = ref_w if ref_w > 0 else 16.0
+    safe_ref_h = ref_h if ref_h > 0 else 9.0
+    scale = min(max_cell_w / safe_ref_w, max_cell_h / safe_ref_h)
+    slot_w = safe_ref_w * scale
+    slot_h = safe_ref_h * scale
+
+    block_w = cols * slot_w + (cols - 1) * slide_gap
+    block_h = rows * slot_h + (rows - 1) * slide_gap
+
+    start_x = h_offset + page_margin + (printable_w - block_w) / 2.0
+    start_y = page_margin + (printable_h - block_h) / 2.0
 
     rects = []
     for r in range(rows):
         for c in range(cols):
-            x0 = h_offset + padding + c * (cell_w + padding)
-            y0 = padding + r * (cell_h + padding)
-            rects.append(fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h))
+            x0 = start_x + c * (slot_w + slide_gap)
+            y0 = start_y + r * (slot_h + slide_gap)
+            rects.append(fitz.Rect(x0, y0, x0 + slot_w, y0 + slot_h))
 
     return rects, rows * cols, page_w, page_h
 
@@ -156,25 +172,21 @@ def apply_inversion_and_outline(page, render_rect, do_invert, show_outline, outl
 
 def process_pdf_pages(
     doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
-    do_invert=True, slide_gap=4, show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
-    current_rect_idx=0, new_page=None
+    do_invert=True, page_margin=10, slide_gap=6, show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
+    current_rect_idx=0, new_page=None, active_grid_rects=None
 ):
 
-    def create_new_page():
+    def create_new_page(ref_w, ref_h):
         is_odd_sheet = (len(out_doc) % 2 == 0)
         grid_rects, max_per_page, target_w, target_h = get_grid_layout(
-            n_up, orientation, padding=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet
+            n_up, orientation, page_margin=page_margin, slide_gap=slide_gap,
+            gutter_type=gutter_type, is_odd_page=is_odd_sheet, ref_w=ref_w, ref_h=ref_h
         )
         new_p = out_doc.new_page(width=target_w, height=target_h)
         return new_p, grid_rects, max_per_page
 
-    grid_rects, max_per_page = None, None
-    if n_up > 1 and new_page is not None:
-        # Keep the existing sheet's original odd/even gutter side when resuming across merged files
-        is_odd_sheet = ((len(out_doc) - 1) % 2 == 0)
-        grid_rects, max_per_page, _, _ = get_grid_layout(
-            n_up, orientation, padding=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet
-        )
+    grid_rects = active_grid_rects
+    max_per_page = len(grid_rects) if grid_rects else None
 
     for page_num in page_indices:
         if page_num >= len(doc):
@@ -186,16 +198,16 @@ def process_pdf_pages(
 
         if n_up == 1:
             is_odd = (len(out_doc) % 2 == 0)
+            gutter_extra = 36 if gutter_type in ('left', 'alternating') else 0
+            gutter_left = 36 if (gutter_type == 'left' or (gutter_type == 'alternating' and is_odd)) else 0
 
-            if gutter_type == 'left':
-                sheet_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
-                render_rect = fitz.Rect(36, 0, slide_w + 36, slide_h)
-            elif gutter_type == 'alternating':
-                sheet_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
-                render_rect = fitz.Rect(36 if is_odd else 0, 0, slide_w + (36 if is_odd else 0), slide_h)
-            else:
-                sheet_page = out_doc.new_page(width=slide_w, height=slide_h)
-                render_rect = fitz.Rect(0, 0, slide_w, slide_h)
+            sheet_w = slide_w + (2 * page_margin) + gutter_extra
+            sheet_h = slide_h + (2 * page_margin)
+            sheet_page = out_doc.new_page(width=sheet_w, height=sheet_h)
+
+            x0 = page_margin + gutter_left
+            y0 = page_margin
+            render_rect = fitz.Rect(x0, y0, x0 + slide_w, y0 + slide_h)
 
             # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion & outline -> 3. Watermark on top
             sheet_page.show_pdf_page(render_rect, doc, page_num)
@@ -203,8 +215,8 @@ def process_pdf_pages(
             stamp_watermark(sheet_page, custom_watermark, fontsize=14)
 
         else:
-            if new_page is None:
-                new_page, grid_rects, max_per_page = create_new_page()
+            if new_page is None or grid_rects is None:
+                new_page, grid_rects, max_per_page = create_new_page(slide_w, slide_h)
                 current_rect_idx = 0
 
             target_rect = grid_rects[current_rect_idx]
@@ -212,8 +224,8 @@ def process_pdf_pages(
             scale = min(target_rect.width / slide_w, target_rect.height / slide_h)
             fit_w = slide_w * scale
             fit_h = slide_h * scale
-            dx = (target_rect.width - fit_w) / 2
-            dy = (target_rect.height - fit_h) / 2
+            dx = (target_rect.width - fit_w) / 2.0
+            dy = (target_rect.height - fit_h) / 2.0
 
             render_rect = fitz.Rect(
                 target_rect.x0 + dx,
@@ -232,10 +244,11 @@ def process_pdf_pages(
                 stamp_watermark(new_page, custom_watermark, fontsize=12)
                 current_rect_idx = 0
                 new_page = None
+                grid_rects = None
 
     if n_up == 1:
-        return 0, None
-    return current_rect_idx, new_page
+        return 0, None, None
+    return current_rect_idx, new_page, grid_rects
 
 
 @app.route('/api/v1/process-pdf', methods=['POST'])
@@ -256,7 +269,8 @@ def process_pdf_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
-    slide_gap = max(0, min(30, float(request.form.get('slide_gap', 4))))
+    page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
+    slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 6))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
     outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
 
@@ -270,9 +284,10 @@ def process_pdf_endpoint():
             return jsonify({"error": "No valid pages selected to process."}), 400
 
         out_doc = fitz.open()
-        _, active_page = process_pdf_pages(
+        _, active_page, _ = process_pdf_pages(
             doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
-            do_invert=do_invert, slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb
+            do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
+            show_outline=show_outline, outline_rgb=outline_rgb
         )
 
         if active_page is not None:
@@ -314,7 +329,8 @@ def merge_pdfs_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
-    slide_gap = max(0, min(30, float(request.form.get('slide_gap', 4))))
+    page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
+    slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 6))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
     outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
 
@@ -322,7 +338,7 @@ def merge_pdfs_endpoint():
     out_doc = None
     try:
         out_doc = fitz.open()
-        global_rect_idx, global_active_page = 0, None
+        global_rect_idx, global_active_page, global_grid_rects = 0, None, None
 
         for index, file in enumerate(files):
             doc = fitz.open(stream=file.read(), filetype="pdf")
@@ -330,10 +346,12 @@ def merge_pdfs_endpoint():
                 page_map_str = page_maps[index] if index < len(page_maps) else ''
                 page_indices = parse_page_indices(page_map_str, len(doc))
                 if page_indices:
-                    global_rect_idx, global_active_page = process_pdf_pages(
+                    global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
                         doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
-                        do_invert=do_invert, slide_gap=slide_gap, show_outline=show_outline,
-                        outline_rgb=outline_rgb, current_rect_idx=global_rect_idx, new_page=global_active_page
+                        do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
+                        show_outline=show_outline, outline_rgb=outline_rgb,
+                        current_rect_idx=global_rect_idx, new_page=global_active_page,
+                        active_grid_rects=global_grid_rects
                     )
             finally:
                 doc.close()
