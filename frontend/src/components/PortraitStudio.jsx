@@ -3,6 +3,16 @@ import { useDropzone } from 'react-dropzone';
 import { Scissors, UserSquare2, UploadCloud, Loader2, Download, Printer, Trash2 } from 'lucide-react';
 import { removeBackground } from '@imgly/background-removal';
 
+const SHEET_SIZES = [
+  { value: 'a4', label: 'A4 Sheet (25 Photos — Default)' },
+  { value: '4x6', label: '4×6 Photo Paper (6 Photos)' },
+  { value: 'letter', label: 'US Letter (25 Photos)' },
+  { value: 'legal', label: 'Legal (35 Photos)' },
+  { value: 'a5', label: 'A5 Booklet (12 Photos)' },
+  { value: 'b5', label: 'B5 Sheet (20 Photos)' },
+  { value: 'a3', label: 'A3 Large (56 Photos)' }
+];
+
 const revokeIfBlob = (url) => {
   if (url && typeof url === 'string' && url.startsWith('blob:')) {
     URL.revokeObjectURL(url);
@@ -15,6 +25,7 @@ export default function PortraitStudio() {
 
   const [mode, setMode] = useState('cutout');
   const [bgColor, setBgColor] = useState('transparent');
+  const [paperSize, setPaperSize] = useState('a4');
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressText, setProgressText] = useState('');
@@ -154,7 +165,7 @@ export default function PortraitStudio() {
     setIsProcessing(true);
     setError('');
     setProgressPercent(0);
-    setProgressText('Compiling 4x6 PDF Sheet...');
+    setProgressText(`Compiling ${paperSize.toUpperCase()} PDF Sheet...`);
     const blob = await generateCombinedImage();
     if (!blob) {
       setIsProcessing(false);
@@ -163,6 +174,7 @@ export default function PortraitStudio() {
 
     const formData = new FormData();
     formData.append('file', blob, 'passport.png');
+    formData.append('paper_size', paperSize);
 
     try {
       const res = await fetch(`${API_BASE}/api/v1/studio/passport-sheet`, {
@@ -179,14 +191,14 @@ export default function PortraitStudio() {
       const link = document.createElement('a');
       link.href = url;
       const baseName = activeAsset.name.replace(/\.[^/.]+$/, '');
-      link.download = `PrepPrint_4x6_PrintSheet_${baseName}.pdf`;
+      link.download = `PrepPrint_${paperSize.toUpperCase()}_PassportSheet_${baseName}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Error generating 4x6 passport sheet.');
+      setError(err.message || 'Error generating passport print sheet.');
     } finally {
       setIsProcessing(false);
     }
@@ -334,12 +346,28 @@ export default function PortraitStudio() {
                   </button>
 
                   {mode === 'passport' && (
-                    <button
-                      onClick={handleDownloadSheet}
-                      className="w-full py-3 bg-green-600 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
-                    >
-                      <Printer className="w-5 h-5" /> Export 4x6 Sheet
-                    </button>
+                    <>
+                      <div>
+                        <label className="block text-xs font-black text-gray-500 uppercase tracking-wider mb-1.5">
+                          Print Paper Size
+                        </label>
+                        <select
+                          value={paperSize}
+                          onChange={(e) => setPaperSize(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          {SHEET_SIZES.map((s) => (
+                            <option key={s.value} value={s.value}>{s.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        onClick={handleDownloadSheet}
+                        className="w-full py-3 bg-green-600 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
+                      >
+                        <Printer className="w-5 h-5" /> Export {paperSize.toUpperCase()} Sheet
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

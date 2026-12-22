@@ -12,6 +12,15 @@ import {
   CopyPlus, LayoutTemplate, Undo2, Download, Copy, CreditCard, AlertCircle
 } from 'lucide-react';
 
+const PAPER_SIZES = {
+  a4: { label: 'A4 (210 × 297 mm)', w: 595.28, h: 841.89 },
+  letter: { label: 'US Letter (8.5 × 11 in)', w: 612.0, h: 792.0 },
+  legal: { label: 'Legal (8.5 × 14 in)', w: 612.0, h: 1008.0 },
+  a5: { label: 'A5 (148 × 210 mm)', w: 419.53, h: 595.28 },
+  b5: { label: 'B5 (176 × 250 mm)', w: 498.90, h: 708.66 },
+  a3: { label: 'A3 (297 × 420 mm)', w: 841.89, h: 1190.55 }
+};
+
 const DraggableAsset = ({ shapeProps, isSelected, onSelect, onChange }) => {
   const shapeRef = useRef();
   const trRef = useRef();
@@ -144,6 +153,7 @@ export default function DocumentScanner() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(100);
+  const [paperSize, setPaperSize] = useState('a4');
 
   const [globalMode, setGlobalMode] = useState('scanner');
   const [activeTab, setActiveTab] = useState('crop');
@@ -166,6 +176,10 @@ export default function DocumentScanner() {
 
   const [canvasObjects, setCanvasObjects] = useState([]);
   const [selectedObjectId, setSelectedObjectId] = useState(null);
+
+  const selectedPaper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
+  const stageW = Math.round(selectedPaper.w);
+  const stageH = Math.round(selectedPaper.h);
 
   useEffect(() => {
     fetch(API_BASE).catch(() => {});
@@ -337,7 +351,6 @@ export default function DocumentScanner() {
 
     let croppedResult = null;
     try {
-      // Use OpenCV perspective warp on backend so angled scans flatten cleanly
       const blob = await fetch(activeAsset.previewUrl).then((r) => r.blob());
       const fd = new FormData();
       fd.append('file', blob, 'scan.jpg');
@@ -456,7 +469,6 @@ export default function DocumentScanner() {
     setError('');
     setSelectedObjectId(null);
 
-    // Wait one animation frame so Transformer selection handles disappear before capture
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
     try {
@@ -465,25 +477,23 @@ export default function DocumentScanner() {
       const imgBytes = await res.arrayBuffer();
 
       const pdfDoc = await PDFDocument.create();
-      const A4_WIDTH = 595.28;
-      const A4_HEIGHT = 841.89;
       const image = await pdfDoc.embedJpg(imgBytes);
-      const page = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
-      page.drawImage(image, { x: 0, y: 0, width: A4_WIDTH, height: A4_HEIGHT });
+      const page = pdfDoc.addPage([selectedPaper.w, selectedPaper.h]);
+      page.drawImage(image, { x: 0, y: 0, width: selectedPaper.w, height: selectedPaper.h });
 
       const pdfBytes = await pdfDoc.save();
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `PrepPrint_A4_Canvas_${Date.now()}.pdf`;
+      link.download = `PrepPrint_${paperSize.toUpperCase()}_Canvas_${Date.now()}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
       console.error(err);
-      setError('Failed to export A4 canvas PDF.');
+      setError('Failed to export canvas PDF.');
     } finally {
       setIsProcessing(false);
     }
@@ -518,8 +528,8 @@ export default function DocumentScanner() {
     setError('');
     try {
       const pdfDoc = await PDFDocument.create();
-      const A4_WIDTH = 595.28;
-      const A4_HEIGHT = 841.89;
+      const pageW = selectedPaper.w;
+      const pageH = selectedPaper.h;
 
       for (const asset of assets) {
         const targetUrl = asset.processedUrl || asset.previewUrl;
@@ -541,11 +551,11 @@ export default function DocumentScanner() {
         });
 
         const image = await pdfDoc.embedJpg(imgBytes);
-        const page = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+        const page = pdfDoc.addPage([pageW, pageH]);
 
         const margin = 20;
-        const maxW = A4_WIDTH - margin * 2;
-        const maxH = A4_HEIGHT - margin * 2;
+        const maxW = pageW - margin * 2;
+        const maxH = pageH - margin * 2;
 
         const imgRatio = image.width / image.height;
         const pageRatio = maxW / maxH;
@@ -559,8 +569,8 @@ export default function DocumentScanner() {
           finalW = maxH * imgRatio;
         }
 
-        const x = (A4_WIDTH - finalW) / 2;
-        const y = (A4_HEIGHT - finalH) / 2;
+        const x = (pageW - finalW) / 2;
+        const y = (pageH - finalH) / 2;
 
         page.drawImage(image, { x, y, width: finalW, height: finalH });
       }
@@ -570,7 +580,7 @@ export default function DocumentScanner() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `PrepPrint_Pro_Document_${Date.now()}.pdf`;
+      link.download = `PrepPrint_Scans_${paperSize.toUpperCase()}_${Date.now()}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -593,7 +603,7 @@ export default function DocumentScanner() {
           </div>
           <h2 className="text-2xl font-black text-gray-900 dark:text-white mb-2 text-center">Drop Documents Here</h2>
           <p className="text-gray-500 dark:text-slate-400 text-center max-w-sm text-sm">
-            Drag and drop PDFs or photos to deskew, enhance, and export crisp A4 scans.
+            Drag and drop PDFs or photos to deskew, enhance, and export crisp print-ready scans.
           </p>
         </div>
       </div>
@@ -622,7 +632,7 @@ export default function DocumentScanner() {
           onClick={() => setGlobalMode('a4_builder')}
           className={`px-4 sm:px-6 py-2 rounded-full font-bold text-xs sm:text-sm flex items-center transition-all ${globalMode === 'a4_builder' ? 'bg-blue-600 text-white shadow-md' : 'bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-300 hover:text-gray-900'}`}
         >
-          <LayoutTemplate className="w-4 h-4 mr-1.5" /> A4 Print Layout
+          <LayoutTemplate className="w-4 h-4 mr-1.5" /> Print Sheet Canvas
         </button>
       </div>
 
@@ -656,7 +666,7 @@ export default function DocumentScanner() {
         </div>
       )}
 
-      {/* Responsive 3-Column Workspace (Stacked on Mobile, 3-Col on Desktop) */}
+      {/* Responsive 3-Column Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row lg:overflow-hidden">
         {/* LEFT / TOP PANEL: Pages */}
         <div className="w-full lg:w-64 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-gray-200 dark:border-slate-800 flex flex-col z-10 shadow-sm flex-shrink-0">
@@ -697,7 +707,7 @@ export default function DocumentScanner() {
                     onClick={() => handleAddToCanvas(asset)}
                     className="flex-1 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 text-[10px] font-bold rounded flex items-center justify-center hover:bg-blue-100 transition-colors uppercase"
                   >
-                    <CopyPlus className="w-3 h-3 mr-1" /> Add to A4
+                    <CopyPlus className="w-3 h-3 mr-1" /> Add to Sheet
                   </button>
                 </div>
               </div>
@@ -720,7 +730,7 @@ export default function DocumentScanner() {
               <div className="relative shadow-2xl transition-transform duration-200 ease-out flex-shrink-0" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'center center' }}>
                 {activeAsset.croppedUrl && activeTab === 'filters' ? (
                   <div
-                    className={`relative bg-white group touch-none select-none ${isDraggingSplitter ? 'cursor-ew-resize' : 'cursor-ew-resize'}`}
+                    className="relative bg-white group touch-none select-none cursor-ew-resize"
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       setIsDraggingSplitter(true);
@@ -772,11 +782,14 @@ export default function DocumentScanner() {
             )}
 
             {globalMode === 'a4_builder' && (
-              <div className="bg-white shadow-[0_0_40px_rgba(0,0,0,0.1)] transition-transform duration-200 ease-out flex-shrink-0 border border-gray-200" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center', width: '595px', height: '842px' }}>
+              <div
+                className="bg-white shadow-[0_0_40px_rgba(0,0,0,0.1)] transition-transform duration-200 ease-out flex-shrink-0 border border-gray-200"
+                style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center', width: `${stageW}px`, height: `${stageH}px` }}
+              >
                 <Stage
                   ref={stageRef}
-                  width={595}
-                  height={842}
+                  width={stageW}
+                  height={stageH}
                   onMouseDown={(e) => {
                     if (e.target === e.target.getStage()) setSelectedObjectId(null);
                   }}
@@ -785,8 +798,8 @@ export default function DocumentScanner() {
                   }}
                 >
                   <Layer>
-                    <Rect x={0} y={0} width={595} height={842} fill="white" />
-                    <Rect x={20} y={20} width={555} height={802} stroke="rgba(0,0,0,0.05)" strokeWidth={1} dash={[5, 5]} listening={false} />
+                    <Rect x={0} y={0} width={stageW} height={stageH} fill="white" />
+                    <Rect x={20} y={20} width={stageW - 40} height={stageH - 40} stroke="rgba(0,0,0,0.05)" strokeWidth={1} dash={[5, 5]} listening={false} />
                     {canvasObjects.map((obj, i) => (
                       <DraggableAsset
                         key={obj.id}
@@ -922,21 +935,47 @@ export default function DocumentScanner() {
             </div>
 
             <div className="p-4 border-t border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-[11px] font-black text-gray-500 uppercase">Paper Size</span>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value)}
+                  className="flex-1 px-2.5 py-1.5 text-xs font-bold bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {Object.entries(PAPER_SIZES).map(([key, info]) => (
+                    <option key={key} value={key}>{info.label}</option>
+                  ))}
+                </select>
+              </div>
               <button onClick={handleExportZip} className="w-full py-2 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-100 font-bold text-sm rounded-xl flex items-center justify-center transition-colors">
                 <Download className="w-4 h-4 mr-2" /> Download Images (ZIP)
               </button>
               <button onClick={handleExportPDF} className="w-full py-3 bg-green-600 hover:bg-green-700 text-white font-black text-sm rounded-xl shadow-lg shadow-green-500/25 flex items-center justify-center transition-transform hover:-translate-y-0.5">
-                <Check className="w-5 h-5 mr-2" /> Export Document (PDF)
+                <Check className="w-5 h-5 mr-2" /> Export {paperSize.toUpperCase()} PDF
               </button>
             </div>
           </div>
         ) : (
           <div className="w-full lg:w-80 bg-white dark:bg-slate-900 border-t lg:border-t-0 lg:border-l border-gray-200 dark:border-slate-800 flex flex-col z-10 shadow-sm flex-shrink-0">
-            <div className="p-5 border-b border-gray-200 dark:border-slate-800">
-              <h3 className="font-black text-gray-900 dark:text-white">A4 Canvas Tools</h3>
-              <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
-                Drag, resize, or rotate pages on the A4 sheet, then export as PDF.
-              </p>
+            <div className="p-5 border-b border-gray-200 dark:border-slate-800 space-y-3">
+              <div>
+                <h3 className="font-black text-gray-900 dark:text-white">Print Sheet Canvas</h3>
+                <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
+                  Drag, resize, or rotate pages on the sheet, then export as PDF.
+                </p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-gray-500 uppercase mb-1">Paper Size</label>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {Object.entries(PAPER_SIZES).map(([key, info]) => (
+                    <option key={key} value={key}>{info.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {selectedObjectId ? (
@@ -952,8 +991,8 @@ export default function DocumentScanner() {
               ) : (
                 <p className="text-xs text-gray-400 text-center py-4">
                   {canvasObjects.length === 0
-                    ? 'Click "Add to A4" on any page to place it here.'
-                    : 'Tap any item on the A4 sheet to resize, rotate, or delete it.'}
+                    ? 'Click "Add to Sheet" on any page to place it here.'
+                    : 'Tap any item on the sheet to resize, rotate, or delete it.'}
                 </p>
               )}
             </div>
@@ -963,7 +1002,7 @@ export default function DocumentScanner() {
                 disabled={canvasObjects.length === 0 || isProcessing}
                 className="w-full py-3 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white font-black text-sm rounded-xl shadow-lg shadow-green-500/25 flex items-center justify-center transition-all"
               >
-                <Check className="w-5 h-5 mr-2" /> Export A4 Layout (PDF)
+                <Check className="w-5 h-5 mr-2" /> Export {paperSize.toUpperCase()} Canvas PDF
               </button>
             </div>
           </div>

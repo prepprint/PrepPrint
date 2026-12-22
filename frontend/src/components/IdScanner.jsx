@@ -2,9 +2,19 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { UploadCloud, LayoutTemplate, Copy, FileText, Loader2, Trash2, Printer, Plus, X } from 'lucide-react';
 
+const PAPER_SIZES = {
+  a4: { label: 'A4 (210 × 297 mm)', w: 595.28, h: 841.89 },
+  letter: { label: 'US Letter (8.5 × 11 in)', w: 612.0, h: 792.0 },
+  legal: { label: 'Legal (8.5 × 14 in)', w: 612.0, h: 1008.0 },
+  a5: { label: 'A5 (148 × 210 mm)', w: 419.53, h: 595.28 },
+  b5: { label: 'B5 (176 × 250 mm)', w: 498.90, h: 708.66 },
+  a3: { label: 'A3 (297 × 420 mm)', w: 841.89, h: 1190.55 }
+};
+
 export default function IdScanner() {
   const [assets, setAssets] = useState([]);
   const [gridFormat, setGridFormat] = useState('1x2');
+  const [paperSize, setPaperSize] = useState('a4');
   const [selectedAssets, setSelectedAssets] = useState([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState('');
@@ -16,6 +26,7 @@ export default function IdScanner() {
 
   const [cols, rows] = gridFormat.split('x').map(Number);
   const totalSlots = cols * rows;
+  const selectedPaper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
 
   // 1. Wake up Render & load PDF.js for thumbnails
   useEffect(() => {
@@ -113,7 +124,7 @@ export default function IdScanner() {
     });
   };
 
-  // 4. Send to Python A4 Engine
+  // 4. Send to Python Engine
   const handleGeneratePDF = async () => {
     if (selectedAssets.length === 0) return;
     setIsGenerating(true);
@@ -121,6 +132,7 @@ export default function IdScanner() {
 
     const formData = new FormData();
     formData.append('grid_format', gridFormat);
+    formData.append('paper_size', paperSize);
 
     selectedAssets.forEach((assetId, index) => {
       const asset = assets.find((a) => a.id === assetId);
@@ -148,7 +160,7 @@ export default function IdScanner() {
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `PrepPrint_ID_Layout_${Date.now()}.pdf`;
+      link.download = `PrepPrint_ID_Layout_${paperSize.toUpperCase()}_${Date.now()}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -170,7 +182,7 @@ export default function IdScanner() {
           Smart ID Card &amp; Grid Builder
         </h2>
         <p className="text-sm text-gray-500 dark:text-slate-400 mt-1">
-          Bulk upload PDFs and Images, build your custom A4 layout, and generate a print-ready document.
+          Bulk upload PDFs and Images, pick your paper size &amp; grid, and generate a print-ready document.
         </p>
       </div>
 
@@ -236,35 +248,50 @@ export default function IdScanner() {
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Live A4 Builder */}
+        {/* RIGHT COLUMN: Live Sheet Builder */}
         <div className="lg:col-span-7 flex flex-col bg-slate-100 dark:bg-slate-950/50 rounded-2xl border-2 border-dashed border-gray-200 dark:border-slate-800 p-4 lg:p-6">
           {/* Top Controls */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-4 bg-white dark:bg-slate-900 p-3 rounded-xl shadow-sm border border-gray-200 dark:border-slate-800">
-            <div className="flex items-center space-x-2 w-full sm:w-auto">
-              <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Layout:</span>
-              <select
-                value={gridFormat}
-                onChange={handleGridFormatChange}
-                className="flex-1 sm:flex-none px-4 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-sm font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <option value="1x1">1x1 (Single Card)</option>
-                <option value="1x2">1x2 (Front &amp; Back - Portrait)</option>
-                <option value="2x1">2x1 (Front &amp; Back - Landscape)</option>
-                <option value="2x2">2x2 (4 Copies)</option>
-                <option value="1x3">1x3 (3 Copies Vertical)</option>
-                <option value="3x2">3x2 (6 Copies)</option>
-                <option value="2x3">2x3 (6 Copies)</option>
-                <option value="3x3">3x3 (9 Copies / Passports)</option>
-              </select>
+          <div className="flex flex-col gap-3 mb-4 bg-white dark:bg-slate-900 p-3 rounded-xl shadow-sm border border-gray-200 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider flex-shrink-0">Layout:</span>
+                <select
+                  value={gridFormat}
+                  onChange={handleGridFormatChange}
+                  className="flex-1 px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="1x1">1x1 (Single Card)</option>
+                  <option value="1x2">1x2 (Front &amp; Back - Portrait)</option>
+                  <option value="2x1">2x1 (Front &amp; Back - Landscape)</option>
+                  <option value="2x2">2x2 (4 Copies)</option>
+                  <option value="1x3">1x3 (3 Copies Vertical)</option>
+                  <option value="3x2">3x2 (6 Copies)</option>
+                  <option value="2x3">2x3 (6 Copies)</option>
+                  <option value="3x3">3x3 (9 Copies / Passports)</option>
+                </select>
+              </div>
+
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider flex-shrink-0">Paper:</span>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-xs sm:text-sm font-bold text-gray-700 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {Object.entries(PAPER_SIZES).map(([key, info]) => (
+                    <option key={key} value={key}>{info.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <button
               onClick={handleGeneratePDF}
               disabled={isGenerating || selectedAssets.length === 0}
-              className="w-full sm:w-auto px-6 py-2 bg-green-600 hover:bg-green-700 text-white font-black rounded-lg shadow-md transition-all flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full px-6 py-2.5 bg-green-600 hover:bg-green-700 text-white font-black rounded-lg shadow-md transition-all flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isGenerating ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Printer className="w-4 h-4 mr-2" />}
-              Generate Print PDF
+              Generate {paperSize.toUpperCase()} Print PDF
             </button>
           </div>
 
@@ -274,9 +301,12 @@ export default function IdScanner() {
             </p>
           )}
 
-          {/* Live A4 Visualizer Canvas */}
+          {/* Live Sheet Visualizer Canvas */}
           <div className="flex-1 flex items-center justify-center">
-            <div className="w-full max-w-sm aspect-[1/1.414] bg-white border border-gray-300 shadow-2xl relative p-5 flex flex-col">
+            <div
+              className="w-full max-w-sm bg-white border border-gray-300 shadow-2xl relative p-5 flex flex-col transition-all duration-200"
+              style={{ aspectRatio: `${selectedPaper.w} / ${selectedPaper.h}` }}
+            >
               <div
                 className="w-full h-full grid gap-2"
                 style={{
