@@ -1,7 +1,18 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers, ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap } from 'lucide-react';
-import AdBanner from './AdBanner';
+
+const PORTRAIT_GRID_MAP = {
+  1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2],
+  6: [3, 2], 8: [4, 2], 9: [3, 3], 12: [4, 3], 16: [4, 4]
+};
+
+const OUTLINE_PRESETS = [
+  { label: 'Black', value: '#000000' },
+  { label: 'Gray', value: '#64748b' },
+  { label: 'Blue', value: '#2563eb' },
+  { label: 'Red', value: '#dc2626' }
+];
 
 export function FileUpload() {
   const [files, setFiles] = useState([]);
@@ -9,18 +20,19 @@ export function FileUpload() {
   const [watermark, setWatermark] = useState('Optimized by PrepPrint.in');
   const [isMerging, setIsMerging] = useState(false);
   const [invertColors, setInvertColors] = useState(true);
-  const [isDarkMode, setIsDarkMode] = useState(false);
 
-  // URL Protection to prevent CORS 308 errors
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
   const [nUp, setNUp] = useState(1);
   const [orientation, setOrientation] = useState('portrait');
   const [gutterMargin, setGutterMargin] = useState('none');
+  const [slideGap, setSlideGap] = useState(4);
+  const [showOutline, setShowOutline] = useState(true);
+  const [outlineColor, setOutlineColor] = useState('#000000');
 
   const [pdfJsLoaded, setPdfJsLoaded] = useState(false);
-  const [pageMaps, setPageMaps] = useState({}); 
-  const [activeModalFile, setActiveModalFile] = useState(null); 
+  const [pageMaps, setPageMaps] = useState({});
+  const [activeModalFile, setActiveModalFile] = useState(null);
 
   const [splitStart, setSplitStart] = useState('');
   const [splitEnd, setSplitEnd] = useState('');
@@ -29,6 +41,9 @@ export function FileUpload() {
   const [gameScore, setGameScore] = useState(0);
 
   useEffect(() => {
+    // Silent wake-up ping to prevent Render cold starts
+    fetch(API_BASE).catch(() => {});
+
     if (window.pdfjsLib) {
       setPdfJsLoaded(true);
       return;
@@ -41,11 +56,7 @@ export function FileUpload() {
       setPdfJsLoaded(true);
     };
     document.body.appendChild(script);
-
-    if (document.documentElement.classList.contains('dark')) {
-      setIsDarkMode(true);
-    }
-  }, []);
+  }, [API_BASE]);
 
   useEffect(() => {
     if (!isGlobalProcessing || !canvasRef.current) return;
@@ -55,7 +66,7 @@ export function FileUpload() {
     canvas.width = 500;
     canvas.height = 300;
 
-    let items = [], particles = [], splats = [], combos = [], slashTrail = [];   
+    let items = [], particles = [], splats = [], combos = [], slashTrail = [];
     const targetEmojis = ['⏰', '🧮', '📚', '📝', '✏️'];
     let scoreCounter = 0, sliceTimestamps = [];
 
@@ -63,8 +74,8 @@ export function FileUpload() {
       constructor() {
         this.x = Math.random() * (canvas.width * 0.6) + canvas.width * 0.2;
         this.y = canvas.height + 20;
-        this.vx = (Math.random() - 0.5) * 3; 
-        this.vy = -(Math.random() * 3 + 7); 
+        this.vx = (Math.random() - 0.5) * 3;
+        this.vy = -(Math.random() * 3 + 7);
         this.gravity = 0.16;
         this.rotation = Math.random() * Math.PI;
         this.vRot = (Math.random() - 0.5) * 0.08;
@@ -77,7 +88,7 @@ export function FileUpload() {
       draw() {
         ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.rotation);
         ctx.font = '28px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        if (this.isSliced) { ctx.globalAlpha = 0.4; ctx.fillText(this.emoji, -12, -4); ctx.fillText(this.emoji, 12, 4); } 
+        if (this.isSliced) { ctx.globalAlpha = 0.4; ctx.fillText(this.emoji, -12, -4); ctx.fillText(this.emoji, 12, 4); }
         else { ctx.fillText(this.emoji, 0, 0); }
         ctx.restore();
       }
@@ -121,7 +132,7 @@ export function FileUpload() {
 
       if (slicedThisFrame > 0) {
         sliceTimestamps = sliceTimestamps.filter(t => now - t < 600);
-        if (sliceTimestamps.length >= 3) { combos.push(new FloatingCombo(lastX, lastY, sliceTimestamps.length)); scoreCounter += 25; } 
+        if (sliceTimestamps.length >= 3) { combos.push(new FloatingCombo(lastX, lastY, sliceTimestamps.length)); scoreCounter += 25; }
         else { scoreCounter += 10; }
         setGameScore(scoreCounter);
       }
@@ -174,17 +185,21 @@ export function FileUpload() {
         const pagesArray = [];
         for (let i = 1; i <= totalPages; i++) {
           const page = await pdf.getPage(i);
-          const viewport = page.getViewport({ scale: 0.3 }); 
+          const viewport = page.getViewport({ scale: 0.3 });
           const canvas = document.createElement('canvas');
           const context = canvas.getContext('2d');
-          canvas.height = viewport.height; canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          canvas.width = viewport.width;
           await page.render({ canvasContext: context, viewport: viewport }).promise;
-          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: canvas.toDataURL(), keep: true });
+          // Compressed JPEG keeps RAM usage low on 50+ page PDFs
+          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: canvas.toDataURL('image/jpeg', 0.65), keep: true });
         }
         setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
       };
       fileReader.readAsArrayBuffer(fileObj);
-    } catch (err) { console.error("Error drawing client thumbnails:", err); }
+    } catch (err) {
+      console.error("Error drawing client thumbnails:", err);
+    }
   };
 
   const onDrop = useCallback((acceptedFiles) => {
@@ -196,7 +211,7 @@ export function FileUpload() {
     setFiles(prev => [...prev, ...newFiles].slice(0, 25));
   }, [pdfJsLoaded]);
 
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+  const { getRootProps, getInputProps } = useDropzone({
     onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
   });
 
@@ -224,21 +239,30 @@ export function FileUpload() {
 
   const applyRangeSplit = () => {
     if (!activeModalFile || !splitStart || !splitEnd) return;
-    const start = parseInt(splitStart); const end = parseInt(splitEnd);
+    const start = parseInt(splitStart);
+    const end = parseInt(splitEnd);
     if (isNaN(start) || isNaN(end) || start > end) return;
     setPageMaps(prev => {
       const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
       const updatedPages = currentPages.map(page => ({ ...page, keep: page.displayNum >= start && page.displayNum <= end }));
       return { ...prev, [activeModalFile.id]: updatedPages };
     });
-    setSplitStart(''); setSplitEnd('');
+    setSplitStart('');
+    setSplitEnd('');
   };
 
   const processSingleFile = async (fileId, currentFile) => {
     const updateFile = (updates) => setFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...updates } : f));
+
+    const filePages = pageMaps[fileId];
+    if (filePages && filePages.length > 0 && filePages.every(p => !p.keep)) {
+      updateFile({ status: 'error', progress: 0, statusText: 'All pages deleted — keep at least 1 page.' });
+      return;
+    }
+
     updateFile({ status: 'processing', progress: 15, statusText: 'Uploading...' });
-    
-    const explicitPages = pageMaps[fileId] ? pageMaps[fileId].filter(p => p.keep).map(p => p.index).join(',') : '';
+
+    const explicitPages = filePages ? filePages.filter(p => p.keep).map(p => p.index).join(',') : '';
     const formData = new FormData();
     formData.append('file', currentFile);
     formData.append('watermark', watermark);
@@ -247,6 +271,9 @@ export function FileUpload() {
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('slide_gap', slideGap);
+    formData.append('show_outline', showOutline);
+    formData.append('outline_color', outlineColor);
 
     const progressInterval = setInterval(() => {
       setFiles(prev => prev.map(f => (f.id === fileId && f.status === 'processing' && f.progress < 85) ? { ...f, progress: f.progress + 1 } : f));
@@ -255,31 +282,50 @@ export function FileUpload() {
     try {
       const response = await fetch(`${API_BASE}/api/v1/process-pdf`, { method: 'POST', body: formData });
       clearInterval(progressInterval);
-      if (!response.ok) throw new Error('Server rejected');
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || 'Server busy or waking up. Try again.');
+      }
 
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = downloadUrl; link.download = invertColors ? `inverted_${currentFile.name}` : `processed_${currentFile.name}`;
-      document.body.appendChild(link); link.click(); link.remove(); window.URL.revokeObjectURL(downloadUrl);
+      link.href = downloadUrl;
+      link.download = invertColors ? `inverted_${currentFile.name}` : `processed_${currentFile.name}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
 
       updateFile({ status: 'success', progress: 100, statusText: 'Complete!' });
     } catch (err) {
       clearInterval(progressInterval);
-      updateFile({ status: 'error', progress: 0, statusText: 'Failed.' });
+      updateFile({ status: 'error', progress: 0, statusText: err.message || 'Failed. Please retry.' });
     }
   };
 
   const processMergedFiles = async () => {
+    const hasAnyPage = files.some(f => {
+      const fp = pageMaps[f.id];
+      return !fp || fp.length === 0 || fp.some(p => p.keep);
+    });
+    if (!hasAnyPage) {
+      setFiles(prev => prev.map(f => ({ ...f, status: 'error', progress: 0, statusText: 'Keep at least 1 page to merge.' })));
+      return;
+    }
+
     setFiles(prev => prev.map(f => ({ ...f, status: 'processing', progress: 15, statusText: 'Processing...' })));
-    
+
     const formData = new FormData();
-    files.forEach(f => formData.append('files', f.file)); 
+    files.forEach(f => formData.append('files', f.file));
     formData.append('watermark', watermark);
     formData.append('n_up', nUp);
     formData.append('orientation', orientation);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('slide_gap', slideGap);
+    formData.append('show_outline', showOutline);
+    formData.append('outline_color', outlineColor);
 
     files.forEach(f => {
       const explicitPages = pageMaps[f.id] ? pageMaps[f.id].filter(p => p.keep).map(p => p.index).join(',') : '';
@@ -293,23 +339,30 @@ export function FileUpload() {
     try {
       const response = await fetch(`${API_BASE}/api/v1/merge-pdfs`, { method: 'POST', body: formData });
       clearInterval(progressInterval);
-      if (!response.ok) throw new Error('Merge failed');
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || 'Merge failed. Server may be waking up.');
+      }
 
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = downloadUrl; link.download = `PrepPrint_Merged.pdf`;
-      document.body.appendChild(link); link.click(); link.remove(); window.URL.revokeObjectURL(downloadUrl);
+      link.href = downloadUrl;
+      link.download = `PrepPrint_Merged.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
 
       setFiles(prev => prev.map(f => ({ ...f, status: 'success', progress: 100, statusText: 'Merged!' })));
     } catch (err) {
       clearInterval(progressInterval);
-      setFiles(prev => prev.map(f => ({ ...f, status: 'error', progress: 0, statusText: 'Failed.' })));
+      setFiles(prev => prev.map(f => ({ ...f, status: 'error', progress: 0, statusText: err.message || 'Merge failed.' })));
     }
   };
 
   const handleProcessAll = async () => {
-    setGameScore(0); 
+    setGameScore(0);
     setIsGlobalProcessing(true);
     if (isMerging && files.length > 1) {
       await processMergedFiles();
@@ -326,19 +379,27 @@ export function FileUpload() {
   const hasFiles = files.length > 0;
   const allCompleted = hasFiles && files.every(f => f.status === 'success');
 
+  // Exact match to app.py get_grid_layout()
+  const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
+  const isLandscapePreview = nUp > 1 && orientation === 'landscape';
+  const previewRows = isLandscapePreview ? baseCols : baseRows;
+  const previewCols = isLandscapePreview ? baseRows : baseCols;
+  const previewGapPx = slideGap === 0 ? '0px' : slideGap <= 4 ? '2px' : slideGap <= 10 ? '4px' : '6px';
+
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {/* Row 1: Core Print Controls */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Custom Watermark Text</label>
-          <input 
+          <input
             type="text" value={watermark} onChange={(e) => setWatermark(e.target.value)} disabled={isGlobalProcessing}
             className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
           />
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Layout Optimization</label>
-          <select 
+          <select
             value={nUp} onChange={(e) => setNUp(parseInt(e.target.value))} disabled={isGlobalProcessing}
             className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
           >
@@ -355,7 +416,7 @@ export function FileUpload() {
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Page Orientation</label>
-          <select 
+          <select
             value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing || nUp === 1}
             className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
           >
@@ -365,8 +426,8 @@ export function FileUpload() {
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
-          <div 
-            onClick={() => setInvertColors(!invertColors)}
+          <div
+            onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
             className={`w-full flex items-center justify-between px-4 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
           >
             <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
@@ -376,38 +437,131 @@ export function FileUpload() {
           </div>
         </div>
       </div>
-      
-      <div className="col-span-1 sm:col-span-2 lg:col-span-4 mt-2 p-4 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-gray-200 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview</h4>
-            <p className="text-[11px] text-gray-400 mt-0.5">Showing arrangement for A4 Page (Current Selection: <span className="font-bold text-blue-500">{nUp}-Up</span>)</p>
+
+      {/* Row 2: Spiral Margin, Slide Gap, and Outline Controls */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Spiral Binding Margin</label>
+          <select
+            value={gutterMargin} onChange={(e) => setGutterMargin(e.target.value)} disabled={isGlobalProcessing}
+            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
+          >
+            <option value="none">None (Full Width)</option>
+            <option value="left">Left Spiral Margin</option>
+            <option value="alternating">Alternating (Double-Sided Print)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slide Gap (Margins)</label>
+          <select
+            value={slideGap} onChange={(e) => setSlideGap(Number(e.target.value))} disabled={isGlobalProcessing || nUp === 1}
+            className="w-full px-4 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
+          >
+            <option value="0">Seamless (0 pt — Max Size)</option>
+            <option value="4">Tight (4 pt — Recommended)</option>
+            <option value="10">Normal (10 pt)</option>
+            <option value="18">Wide (18 pt — Extra Note Space)</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slide Outline &amp; Color</label>
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
+            <button
+              type="button"
+              disabled={isGlobalProcessing}
+              onClick={() => setShowOutline(!showOutline)}
+              className={`px-2.5 py-1 rounded text-xs font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
+            >
+              {showOutline ? 'ON' : 'OFF'}
+            </button>
+            <div className={`flex items-center gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
+              {OUTLINE_PRESETS.map(preset => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  title={preset.label}
+                  disabled={isGlobalProcessing}
+                  onClick={() => setOutlineColor(preset.value)}
+                  className={`w-5 h-5 rounded-full border border-gray-300 dark:border-gray-600 transition-transform ${outlineColor === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
+                  style={{ backgroundColor: preset.value }}
+                />
+              ))}
+              <input
+                type="color"
+                title="Custom Outline Color"
+                value={outlineColor}
+                disabled={isGlobalProcessing}
+                onChange={(e) => setOutlineColor(e.target.value)}
+                className="w-6 h-6 p-0 border-0 bg-transparent cursor-pointer"
+              />
+            </div>
           </div>
-          <div className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 p-2 flex items-center justify-center relative overflow-hidden"
-            style={{ width: orientation === 'landscape' ? '110px' : '78px', height: orientation === 'landscape' ? '78px' : '110px', paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? '12px' : '6px' }}>
+        </div>
+      </div>
+
+      {/* Live Print Sheet Preview */}
+      <div className="mb-6 p-4 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-gray-200 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="min-w-0 text-center sm:text-left">
+            <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center justify-center sm:justify-start gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
+            </h4>
+            <p className="text-[11px] text-gray-400 mt-0.5">
+              A4 Sheet · <span className="font-bold text-blue-500">{nUp}-Up</span>
+              {nUp > 1 && ` · ${slideGap}pt gap`}
+              {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
+              {showOutline ? ' · Outlined' : ' · No border'}
+            </p>
+          </div>
+          <div
+            className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 p-1.5 flex items-center justify-center relative overflow-hidden"
+            style={{
+              width: isLandscapePreview ? '110px' : '78px',
+              height: isLandscapePreview ? '78px' : '110px',
+              paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? '12px' : '6px'
+            }}
+          >
             {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
               <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 dark:border-slate-800 flex flex-col justify-around py-1">
                 {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 dark:bg-slate-700 mx-auto" />)}
               </div>
             )}
-            <div className="w-full h-full grid gap-1 transition-all duration-200"
-              style={{ gridTemplateColumns: `repeat(${nUp === 1 ? 1 : nUp === 2 ? (orientation === 'landscape' ? 2 : 1) : nUp === 3 ? 1 : nUp === 4 ? 2 : nUp === 6 ? (orientation === 'landscape' ? 3 : 2) : nUp === 8 ? (orientation === 'landscape' ? 4 : 2) : nUp === 9 ? 3 : nUp === 12 ? (orientation === 'landscape' ? 4 : 3) : 4 }, minmax(0, 1fr))`,
-                       gridTemplateRows: `repeat(${nUp === 1 ? 1 : nUp === 2 ? (orientation === 'landscape' ? 1 : 2) : nUp === 3 ? 3 : nUp === 4 ? 2 : nUp === 6 ? (orientation === 'landscape' ? 2 : 3) : nUp === 8 ? (orientation === 'landscape' ? 2 : 4) : nUp === 9 ? 3 : nUp === 12 ? (orientation === 'landscape' ? 3 : 4) : 4 }, minmax(0, 1fr))` }}>
+            <div
+              className="w-full h-full grid transition-all duration-200"
+              style={{
+                gap: nUp === 1 ? '0px' : previewGapPx,
+                gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
+              }}
+            >
               {[...Array(nUp)].map((_, idx) => (
-                <div key={idx} className="bg-blue-500/20 dark:bg-blue-500/10 border border-blue-500/40 rounded flex items-center justify-center relative">
-                  <span className="text-[8px] font-black text-blue-500/60">{idx + 1}</span>
+                <div
+                  key={idx}
+                  className="bg-blue-500/15 dark:bg-blue-500/10 rounded-[2px] flex items-center justify-center relative"
+                  style={{
+                    border: showOutline ? `1px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
+                  }}
+                >
+                  <span className="text-[8px] font-black text-blue-600/70 dark:text-blue-400/70">{idx + 1}</span>
                 </div>
               ))}
             </div>
           </div>
         </div>
       </div>
-      
+
       {!pdfJsLoaded ? (
-        <div className="h-40 border-2 border-dashed border-gray-200 rounded-xl flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-800/10"><Loader2 className="w-6 h-6 animate-spin text-blue-500 mr-2" /><span className="text-sm font-medium text-gray-500">Initializing document workspace...</span></div>
+        <div className="h-40 border-2 border-dashed border-gray-200 rounded-xl flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-800/10">
+          <Loader2 className="w-6 h-6 animate-spin text-blue-500 mr-2" />
+          <span className="text-sm font-medium text-gray-500">Initializing document workspace...</span>
+        </div>
       ) : files.length < 25 && (
         <div {...getRootProps()} className={`h-40 border-2 border-dashed rounded-xl flex flex-col items-center justify-center p-6 cursor-pointer mb-6 transition-all ${isGlobalProcessing ? "opacity-50 pointer-events-none" : "border-gray-300 dark:border-gray-700 hover:border-blue-500 hover:bg-gray-50 dark:hover:bg-gray-800/50"}`}>
-          <input {...getInputProps()} /><UploadCloud className="w-10 h-10 mb-3 text-gray-400" /><p className="font-medium text-gray-700 dark:text-gray-200 text-center">Drag up to 25 PDFs here</p>
+          <input {...getInputProps()} />
+          <UploadCloud className="w-10 h-10 mb-3 text-gray-400" />
+          <p className="font-medium text-gray-700 dark:text-gray-200 text-center">Drag up to 25 PDFs here</p>
         </div>
       )}
 
@@ -419,7 +573,7 @@ export function FileUpload() {
               <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
             </div>
           )}
-          
+
           <div className="space-y-3 mb-6">
             {files.map((f, index) => {
               const pagesData = pageMaps[f.id] || [];
@@ -435,9 +589,9 @@ export function FileUpload() {
                       </div>
                     </div>
                     <div className="flex items-center space-x-1">
-                      {f.status === 'idle' && !isGlobalProcessing && (
+                      {(f.status === 'idle' || f.status === 'error') && !isGlobalProcessing && (
                         <>
-                          <button onClick={() => setActiveModalFile(f)} className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
+                          <button onClick={() => setActiveModalFile(f)} title="Slice Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
                           <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
                           <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-5 h-5" /></button>
                           <div className="w-px h-5 bg-gray-300 dark:bg-gray-700 mx-1"></div>
@@ -451,8 +605,13 @@ export function FileUpload() {
                   </div>
                   {f.status !== 'idle' && (
                     <div className="mt-2">
-                      <div className="flex justify-between text-xs mb-1 text-gray-500 dark:text-gray-400"><span>{f.statusText}</span><span>{f.progress}%</span></div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5"><div className="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style={{ width: `${f.progress}%` }}></div></div>
+                      <div className="flex justify-between text-xs mb-1 text-gray-500 dark:text-gray-400">
+                        <span className={f.status === 'error' ? 'text-red-500 font-semibold' : ''}>{f.statusText}</span>
+                        <span>{f.progress}%</span>
+                      </div>
+                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
+                        <div className="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style={{ width: `${f.progress}%` }}></div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -495,7 +654,7 @@ export function FileUpload() {
                 <input type="number" placeholder="To" value={splitEnd} onChange={(e) => setSplitEnd(e.target.value)} className="w-14 px-2 py-1 text-xs text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500" />
                 <button onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
               </div>
-              <button onClick={() => setActiveModalFile(null)} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout & Close</button>
+              <button onClick={() => setActiveModalFile(null)} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
             </div>
             <div className="flex-1 overflow-y-auto p-6 bg-gray-100/50 dark:bg-gray-900/20">
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">

@@ -72,6 +72,16 @@ def send_and_cleanup_pdf(temp_path, download_name):
     return response
 
 
+def hex_to_rgb(hex_color):
+    try:
+        h = (hex_color or '#000000').strip().lstrip('#')
+        if len(h) == 6:
+            return tuple(int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        pass
+    return (0.0, 0.0, 0.0)
+
+
 def stamp_watermark(page, custom_watermark, fontsize=12):
     if custom_watermark and custom_watermark.strip():
         page.insert_text(
@@ -95,7 +105,7 @@ def parse_page_indices(pages_str, total_pages):
     return indices
 
 
-def get_grid_layout(n_up, orientation, padding=12, gutter_type='none', is_odd_page=True):
+def get_grid_layout(n_up, orientation, padding=4, gutter_type='none', is_odd_page=True):
     if orientation == "landscape":
         page_w, page_h = A4_PORTRAIT_H, A4_PORTRAIT_W
         base_rows, base_cols = PORTRAIT_GRID_MAP.get(n_up, (1, 1))
@@ -125,12 +135,35 @@ def get_grid_layout(n_up, orientation, padding=12, gutter_type='none', is_odd_pa
     return rects, rows * cols, page_w, page_h
 
 
-def process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc, do_invert=True, current_rect_idx=0, new_page=None):
+def apply_inversion_and_outline(page, render_rect, do_invert, show_outline, outline_rgb):
+    if do_invert:
+        annot = page.add_rect_annot(render_rect)
+        # Strip PyMuPDF's default 1pt red annotation border completely
+        annot.set_border(width=0)
+        annot.set_colors(stroke=[], fill=(1, 1, 1))
+        annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
+
+    if show_outline and outline_rgb is not None:
+        # Draw 0.5pt outside render_rect so PDF_BM_Difference never inverts the chosen border color
+        border_rect = fitz.Rect(
+            render_rect.x0 - 0.5,
+            render_rect.y0 - 0.5,
+            render_rect.x1 + 0.5,
+            render_rect.y1 + 0.5
+        )
+        page.draw_rect(border_rect, color=outline_rgb, width=0.75)
+
+
+def process_pdf_pages(
+    doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+    do_invert=True, slide_gap=4, show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
+    current_rect_idx=0, new_page=None
+):
 
     def create_new_page():
         is_odd_sheet = (len(out_doc) % 2 == 0)
         grid_rects, max_per_page, target_w, target_h = get_grid_layout(
-            n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet
+            n_up, orientation, padding=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet
         )
         new_p = out_doc.new_page(width=target_w, height=target_h)
         return new_p, grid_rects, max_per_page
@@ -140,7 +173,7 @@ def process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gu
         # Keep the existing sheet's original odd/even gutter side when resuming across merged files
         is_odd_sheet = ((len(out_doc) - 1) % 2 == 0)
         grid_rects, max_per_page, _, _ = get_grid_layout(
-            n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet
+            n_up, orientation, padding=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet
         )
 
     for page_num in page_indices:
@@ -164,14 +197,9 @@ def process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gu
                 sheet_page = out_doc.new_page(width=slide_w, height=slide_h)
                 render_rect = fitz.Rect(0, 0, slide_w, slide_h)
 
-            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion mask -> 3. Watermark on top
+            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion & outline -> 3. Watermark on top
             sheet_page.show_pdf_page(render_rect, doc, page_num)
-
-            if do_invert:
-                annot = sheet_page.add_rect_annot(render_rect)
-                annot.set_colors(stroke=None, fill=(1, 1, 1))
-                annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
-
+            apply_inversion_and_outline(sheet_page, render_rect, do_invert, show_outline, outline_rgb)
             stamp_watermark(sheet_page, custom_watermark, fontsize=14)
 
         else:
@@ -194,13 +222,9 @@ def process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gu
                 target_rect.y0 + dy + fit_h
             )
 
-            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion mask
+            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion & outline
             new_page.show_pdf_page(render_rect, doc, page_num)
-
-            if do_invert:
-                annot = new_page.add_rect_annot(render_rect)
-                annot.set_colors(stroke=None, fill=(1, 1, 1))
-                annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
+            apply_inversion_and_outline(new_page, render_rect, do_invert, show_outline, outline_rgb)
 
             current_rect_idx += 1
             if current_rect_idx >= max_per_page:
@@ -232,6 +256,9 @@ def process_pdf_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
+    slide_gap = max(0, min(30, float(request.form.get('slide_gap', 4))))
+    show_outline = request.form.get('show_outline', 'true') == 'true'
+    outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
 
     temp_path = None
     doc = None
@@ -244,10 +271,10 @@ def process_pdf_endpoint():
 
         out_doc = fitz.open()
         _, active_page = process_pdf_pages(
-            doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc, do_invert=do_invert
+            doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+            do_invert=do_invert, slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb
         )
 
-        # Stamp watermark on trailing partially filled N-Up sheet
         if active_page is not None:
             stamp_watermark(active_page, custom_watermark, fontsize=12)
 
@@ -287,6 +314,9 @@ def merge_pdfs_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
+    slide_gap = max(0, min(30, float(request.form.get('slide_gap', 4))))
+    show_outline = request.form.get('show_outline', 'true') == 'true'
+    outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
 
     temp_path = None
     out_doc = None
@@ -302,7 +332,8 @@ def merge_pdfs_endpoint():
                 if page_indices:
                     global_rect_idx, global_active_page = process_pdf_pages(
                         doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
-                        do_invert=do_invert, current_rect_idx=global_rect_idx, new_page=global_active_page
+                        do_invert=do_invert, slide_gap=slide_gap, show_outline=show_outline,
+                        outline_rgb=outline_rgb, current_rect_idx=global_rect_idx, new_page=global_active_page
                     )
             finally:
                 doc.close()
@@ -314,7 +345,6 @@ def merge_pdfs_endpoint():
             out_doc = None
             return jsonify({"error": "No valid pages selected to merge."}), 400
 
-        # Stamp watermark on trailing partially filled N-Up sheet
         if global_active_page is not None:
             stamp_watermark(global_active_page, custom_watermark, fontsize=12)
 
