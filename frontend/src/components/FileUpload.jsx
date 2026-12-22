@@ -220,6 +220,12 @@ export function FileUpload() {
     setPageMaps(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
   };
 
+  const handleClearQueue = () => {
+    setFiles([]);
+    setPageMaps({});
+    setActiveModalFile(null);
+  };
+
   const moveFile = (index, direction) => {
     setFiles(prev => {
       const newFiles = [...prev];
@@ -369,8 +375,9 @@ export function FileUpload() {
     if (isMerging && files.length > 1) {
       await processMergedFiles();
     } else {
+      const shouldReprocessAll = files.every(f => f.status === 'success');
       for (let i = 0; i < files.length; i++) {
-        if (files[i].status === 'idle' || files[i].status === 'error') {
+        if (shouldReprocessAll || files[i].status === 'idle' || files[i].status === 'error') {
           await processSingleFile(files[i].id, files[i].file);
         }
       }
@@ -601,7 +608,7 @@ export function FileUpload() {
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm transition-colors">
           {files.length > 1 && (
             <div className="flex items-center mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50">
-              <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing || allCompleted} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
+              <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
               <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
             </div>
           )}
@@ -621,7 +628,7 @@ export function FileUpload() {
                       </div>
                     </div>
                     <div className="flex items-center space-x-1">
-                      {(f.status === 'idle' || f.status === 'error') && !isGlobalProcessing && (
+                      {f.status !== 'processing' && !isGlobalProcessing && (
                         <>
                           <button onClick={() => setActiveModalFile(f)} title="Slice Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
                           <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
@@ -650,9 +657,24 @@ export function FileUpload() {
               );
             })}
           </div>
-          <button onClick={allCompleted ? () => setFiles([]) : handleProcessAll} disabled={isGlobalProcessing || files.length === 0} className="w-full py-3 font-bold rounded-lg transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md">
-            {allCompleted ? 'Clear Queue' : 'Invert & Build Documents'}
-          </button>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              onClick={handleProcessAll}
+              disabled={isGlobalProcessing || files.length === 0}
+              className="flex-1 py-3 px-4 font-bold rounded-lg transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
+            >
+              {allCompleted ? 'Re-Build with Current Settings' : 'Invert & Build Documents'}
+            </button>
+            <button
+              type="button"
+              onClick={handleClearQueue}
+              disabled={isGlobalProcessing || files.length === 0}
+              className="sm:w-auto px-5 py-3 font-bold rounded-lg transition-all border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-900/20 dark:hover:text-red-400 dark:hover:border-red-800 disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Clear Queue</span>
+            </button>
+          </div>
         </div>
       )}
 

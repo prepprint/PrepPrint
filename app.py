@@ -170,8 +170,19 @@ def apply_inversion_and_outline(page, render_rect, do_invert, show_outline, outl
         page.draw_rect(border_rect, color=outline_rgb, width=0.75)
 
 
+def finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up):
+    # Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
+    if do_invert and hasattr(out_doc, "bake"):
+        out_doc.bake(annots=True, widgets=False)
+
+    # Strict Painter's Algorithm: stamp red watermark LAST on top of baked content
+    wm_fontsize = 14 if n_up == 1 else 12
+    for out_page in out_doc:
+        stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize)
+
+
 def process_pdf_pages(
-    doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+    doc, page_indices, n_up, orientation, gutter_type, out_doc,
     do_invert=True, page_margin=10, slide_gap=6, show_outline=True, outline_rgb=(0.0, 0.0, 0.0),
     current_rect_idx=0, new_page=None, active_grid_rects=None
 ):
@@ -209,10 +220,8 @@ def process_pdf_pages(
             y0 = page_margin
             render_rect = fitz.Rect(x0, y0, x0 + slide_w, y0 + slide_h)
 
-            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion & outline -> 3. Watermark on top
             sheet_page.show_pdf_page(render_rect, doc, page_num)
             apply_inversion_and_outline(sheet_page, render_rect, do_invert, show_outline, outline_rgb)
-            stamp_watermark(sheet_page, custom_watermark, fontsize=14)
 
         else:
             if new_page is None or grid_rects is None:
@@ -234,14 +243,11 @@ def process_pdf_pages(
                 target_rect.y0 + dy + fit_h
             )
 
-            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion & outline
             new_page.show_pdf_page(render_rect, doc, page_num)
             apply_inversion_and_outline(new_page, render_rect, do_invert, show_outline, outline_rgb)
 
             current_rect_idx += 1
             if current_rect_idx >= max_per_page:
-                # 3. Watermark stamped LAST once the sheet is full
-                stamp_watermark(new_page, custom_watermark, fontsize=12)
                 current_rect_idx = 0
                 new_page = None
                 grid_rects = None
@@ -284,14 +290,13 @@ def process_pdf_endpoint():
             return jsonify({"error": "No valid pages selected to process."}), 400
 
         out_doc = fitz.open()
-        _, active_page, _ = process_pdf_pages(
-            doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+        process_pdf_pages(
+            doc, page_indices, n_up, orientation, gutter_type, out_doc,
             do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
             show_outline=show_outline, outline_rgb=outline_rgb
         )
 
-        if active_page is not None:
-            stamp_watermark(active_page, custom_watermark, fontsize=12)
+        finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name
@@ -347,7 +352,7 @@ def merge_pdfs_endpoint():
                 page_indices = parse_page_indices(page_map_str, len(doc))
                 if page_indices:
                     global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
-                        doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+                        doc, page_indices, n_up, orientation, gutter_type, out_doc,
                         do_invert=do_invert, page_margin=page_margin, slide_gap=slide_gap,
                         show_outline=show_outline, outline_rgb=outline_rgb,
                         current_rect_idx=global_rect_idx, new_page=global_active_page,
@@ -363,8 +368,7 @@ def merge_pdfs_endpoint():
             out_doc = None
             return jsonify({"error": "No valid pages selected to merge."}), 400
 
-        if global_active_page is not None:
-            stamp_watermark(global_active_page, custom_watermark, fontsize=12)
+        finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name
