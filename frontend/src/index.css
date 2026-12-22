@@ -7,3 +7,31 @@
     @apply bg-white text-gray-900 transition-colors duration-200 dark:bg-gray-950 dark:text-gray-100;
   }
 }
+@keyframes prepprint-snowfall {
+  0% {
+    transform: translateY(-10vh) translateX(0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.7;
+  }
+  90% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(105vh) translateX(20px);
+    opacity: 0;
+  }
+}
+
+.prepprint-snowflake {
+  position: fixed;
+  top: -10vh;
+  pointer-events: none;
+  user-select: none;
+  z-index: 40;
+  will-change: transform;
+  animation-name: prepprint-snowfall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
