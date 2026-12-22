@@ -1,17 +1,18 @@
+import io
 import os
+import gc
+import json
+import tempfile
+import traceback
 import fitz  # PyMuPDF
+import cv2
+import numpy as np
+from PIL import Image
+from dotenv import load_dotenv
 from flask import Flask, request, send_file, jsonify, send_from_directory
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
-import tempfile
-import gc
-import traceback
-from dotenv import load_dotenv
-from PIL import Image
 import google.generativeai as genai
-import json
-import cv2
-import numpy as np
 
 load_dotenv()
 
@@ -34,8 +35,8 @@ PORT = int(os.getenv("PORT", 5000))
 
 genai.configure(api_key=os.environ.get("GEMINI_API_KEY"))
 generation_config = {
-  "temperature": 0.2,
-  "response_mime_type": "application/json",
+    "temperature": 0.2,
+    "response_mime_type": "application/json",
 }
 model = genai.GenerativeModel("gemini-1.5-flash", generation_config=generation_config)
 
@@ -43,9 +44,56 @@ A4_PORTRAIT_W = 595
 A4_PORTRAIT_H = 842
 
 PORTRAIT_GRID_MAP = {
-    1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2), 
-    6: (3, 2), 8: (4, 2), 9: (3, 3), 12: (4, 3), 16: (4, 4)   
+    1: (1, 1), 2: (2, 1), 3: (3, 1), 4: (2, 2),
+    6: (3, 2), 8: (4, 2), 9: (3, 3), 12: (4, 3), 16: (4, 4)
 }
+
+
+def cleanup_temp_file(path):
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def send_and_cleanup_pdf(temp_path, download_name):
+    response = send_file(
+        temp_path,
+        as_attachment=True,
+        download_name=download_name,
+        mimetype='application/pdf'
+    )
+
+    @response.call_on_close
+    def remove_file():
+        cleanup_temp_file(temp_path)
+
+    return response
+
+
+def stamp_watermark(page, custom_watermark, fontsize=12):
+    if custom_watermark and custom_watermark.strip():
+        page.insert_text(
+            (20, page.rect.height - 20),
+            custom_watermark.strip(),
+            fontsize=fontsize,
+            color=(1, 0, 0)
+        )
+
+
+def parse_page_indices(pages_str, total_pages):
+    if not pages_str or not pages_str.strip():
+        return list(range(total_pages))
+    indices = []
+    for token in pages_str.split(','):
+        token = token.strip()
+        if token.isdigit():
+            idx = int(token)
+            if 0 <= idx < total_pages:
+                indices.append(idx)
+    return indices
+
 
 def get_grid_layout(n_up, orientation, padding=12, gutter_type='none', is_odd_page=True):
     if orientation == "landscape":
@@ -58,7 +106,7 @@ def get_grid_layout(n_up, orientation, padding=12, gutter_type='none', is_odd_pa
 
     avail_w = page_w
     h_offset = 0
-    
+
     if gutter_type == 'left':
         avail_w, h_offset = page_w - 36, 36
     elif gutter_type == 'alternating':
@@ -66,103 +114,117 @@ def get_grid_layout(n_up, orientation, padding=12, gutter_type='none', is_odd_pa
 
     cell_w = (avail_w - (cols + 1) * padding) / cols
     cell_h = (page_h - (rows + 1) * padding) / rows
-    
+
     rects = []
     for r in range(rows):
         for c in range(cols):
             x0 = h_offset + padding + c * (cell_w + padding)
             y0 = padding + r * (cell_h + padding)
             rects.append(fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h))
-            
+
     return rects, rows * cols, page_w, page_h
 
+
 def process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc, do_invert=True, current_rect_idx=0, new_page=None):
-    
+
     def create_new_page():
         is_odd_sheet = (len(out_doc) % 2 == 0)
-        grid_rects, max_per_page, target_w, target_h = get_grid_layout(n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet)
+        grid_rects, max_per_page, target_w, target_h = get_grid_layout(
+            n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet
+        )
         new_p = out_doc.new_page(width=target_w, height=target_h)
-        if custom_watermark.strip():
-            new_p.insert_text((20, target_h - 20), custom_watermark, fontsize=12, color=(1, 0, 0))
         return new_p, grid_rects, max_per_page
 
     grid_rects, max_per_page = None, None
     if n_up > 1 and new_page is not None:
-        is_odd_sheet = (len(out_doc) % 2 == 0)
-        grid_rects, max_per_page, _, _ = get_grid_layout(n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet)
+        # Keep the existing sheet's original odd/even gutter side when resuming across merged files
+        is_odd_sheet = ((len(out_doc) - 1) % 2 == 0)
+        grid_rects, max_per_page, _, _ = get_grid_layout(
+            n_up, orientation, gutter_type=gutter_type, is_odd_page=is_odd_sheet
+        )
 
     for page_num in page_indices:
-        if page_num >= len(doc): continue
+        if page_num >= len(doc):
+            continue
         page = doc[page_num]
-        
+
         slide_w = page.rect.width
         slide_h = page.rect.height
 
         if n_up == 1:
             is_odd = (len(out_doc) % 2 == 0)
-            
+
             if gutter_type == 'left':
-                new_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
+                sheet_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
                 render_rect = fitz.Rect(36, 0, slide_w + 36, slide_h)
             elif gutter_type == 'alternating':
-                new_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
+                sheet_page = out_doc.new_page(width=slide_w + 36, height=slide_h)
                 render_rect = fitz.Rect(36 if is_odd else 0, 0, slide_w + (36 if is_odd else 0), slide_h)
             else:
-                new_page = out_doc.new_page(width=slide_w, height=slide_h)
+                sheet_page = out_doc.new_page(width=slide_w, height=slide_h)
                 render_rect = fitz.Rect(0, 0, slide_w, slide_h)
-                
-            new_page.show_pdf_page(render_rect, doc, page_num)
-            
+
+            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion mask -> 3. Watermark on top
+            sheet_page.show_pdf_page(render_rect, doc, page_num)
+
             if do_invert:
-                annot = new_page.add_rect_annot(render_rect)
+                annot = sheet_page.add_rect_annot(render_rect)
                 annot.set_colors(stroke=None, fill=(1, 1, 1))
                 annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
 
-            if custom_watermark.strip():
-                new_page.insert_text((20, slide_h - 20), custom_watermark, fontsize=14, color=(1, 0, 0))
-                
+            stamp_watermark(sheet_page, custom_watermark, fontsize=14)
+
         else:
             if new_page is None:
                 new_page, grid_rects, max_per_page = create_new_page()
                 current_rect_idx = 0
 
             target_rect = grid_rects[current_rect_idx]
-            
+
             scale = min(target_rect.width / slide_w, target_rect.height / slide_h)
             fit_w = slide_w * scale
             fit_h = slide_h * scale
             dx = (target_rect.width - fit_w) / 2
             dy = (target_rect.height - fit_h) / 2
-            
+
             render_rect = fitz.Rect(
                 target_rect.x0 + dx,
                 target_rect.y0 + dy,
                 target_rect.x0 + dx + fit_w,
                 target_rect.y0 + dy + fit_h
             )
-            
+
+            # Strict Painter's Algorithm: 1. Vector slide -> 2. Inversion mask
             new_page.show_pdf_page(render_rect, doc, page_num)
-            
+
             if do_invert:
                 annot = new_page.add_rect_annot(render_rect)
                 annot.set_colors(stroke=None, fill=(1, 1, 1))
                 annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
-            
+
             current_rect_idx += 1
             if current_rect_idx >= max_per_page:
+                # 3. Watermark stamped LAST once the sheet is full
+                stamp_watermark(new_page, custom_watermark, fontsize=12)
                 current_rect_idx = 0
                 new_page = None
-                
+
+    if n_up == 1:
+        return 0, None
     return current_rect_idx, new_page
+
 
 @app.route('/api/v1/process-pdf', methods=['POST'])
 def process_pdf_endpoint():
-    if 'file' not in request.files: return jsonify({"error": "No file part provided"}), 400
+    if 'file' not in request.files:
+        return jsonify({"error": "No file part provided"}), 400
     file = request.files['file']
-    if file.filename == '': return jsonify({"error": "No selected file"}), 400
+    if file.filename == '':
+        return jsonify({"error": "No selected file"}), 400
 
     safe_filename = secure_filename(file.filename)
-    if not safe_filename: safe_filename = "Document.pdf"
+    if not safe_filename:
+        safe_filename = "Document.pdf"
 
     custom_watermark = request.form.get('watermark', 'Optimized by PrepPrint.in')
     pages_to_keep_str = request.form.get('pages_to_keep', '')
@@ -170,37 +232,54 @@ def process_pdf_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
-    
+
     temp_path = None
+    doc = None
+    out_doc = None
     try:
         doc = fitz.open(stream=file.read(), filetype="pdf")
+        page_indices = parse_page_indices(pages_to_keep_str, len(doc))
+        if not page_indices:
+            return jsonify({"error": "No valid pages selected to process."}), 400
+
         out_doc = fitz.open()
-        page_indices = [int(p) for p in pages_to_keep_str.split(',')] if pages_to_keep_str.strip() else list(range(len(doc)))
-            
-        process_pdf_pages(doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc, do_invert=do_invert)
-            
-        # 🟢 MEMORY FIX: Save directly to the hard drive, not into RAM
+        _, active_page = process_pdf_pages(
+            doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc, do_invert=do_invert
+        )
+
+        # Stamp watermark on trailing partially filled N-Up sheet
+        if active_page is not None:
+            stamp_watermark(active_page, custom_watermark, fontsize=12)
+
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name
         temp_file.close()
-        
-        out_doc.save(temp_path) 
+
+        out_doc.save(temp_path)
         out_doc.close()
+        out_doc = None
         doc.close()
-        
-        # 🟢 Clean up memory explicitly
+        doc = None
+
         gc.collect()
-        
-        return send_file(temp_path, as_attachment=True, download_name=f"PrepPrint_{safe_filename}", mimetype='application/pdf')
+        return send_and_cleanup_pdf(temp_path, f"PrepPrint_{safe_filename}")
     except Exception as e:
+        if out_doc is not None:
+            out_doc.close()
+        if doc is not None:
+            doc.close()
+        cleanup_temp_file(temp_path)
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
+
 @app.route('/api/v1/merge-pdfs', methods=['POST'])
 def merge_pdfs_endpoint():
-    if 'files' not in request.files: return jsonify({"error": "No files provided"}), 400
+    if 'files' not in request.files:
+        return jsonify({"error": "No files provided"}), 400
     files = request.files.getlist('files')
-    if not files or files[0].filename == '': return jsonify({"error": "No selected files"}), 400
+    if not files or files[0].filename == '':
+        return jsonify({"error": "No selected files"}), 400
 
     custom_watermark = request.form.get('watermark', 'Optimized by PrepPrint.in')
     page_maps = request.form.getlist('page_maps')
@@ -208,100 +287,137 @@ def merge_pdfs_endpoint():
     orientation = request.form.get('orientation', 'portrait')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
-    
+
     temp_path = None
+    out_doc = None
     try:
         out_doc = fitz.open()
         global_rect_idx, global_active_page = 0, None
-        
+
         for index, file in enumerate(files):
             doc = fitz.open(stream=file.read(), filetype="pdf")
-            page_indices = [int(p) for p in page_maps[index].split(',')] if index < len(page_maps) and page_maps[index].strip() else list(range(len(doc)))
-            
-            global_rect_idx, global_active_page = process_pdf_pages(
-                doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
-                do_invert=do_invert, current_rect_idx=global_rect_idx, new_page=global_active_page
-            )
-            doc.close()
-            
-            # 🟢 MEMORY FIX: Force RAM clearance after every single file is merged
-            gc.collect() 
-            
-        # 🟢 MEMORY FIX: Save merged massive PDF to disk, never RAM
+            try:
+                page_map_str = page_maps[index] if index < len(page_maps) else ''
+                page_indices = parse_page_indices(page_map_str, len(doc))
+                if page_indices:
+                    global_rect_idx, global_active_page = process_pdf_pages(
+                        doc, page_indices, custom_watermark, n_up, orientation, gutter_type, out_doc,
+                        do_invert=do_invert, current_rect_idx=global_rect_idx, new_page=global_active_page
+                    )
+            finally:
+                doc.close()
+
+            gc.collect()
+
+        if len(out_doc) == 0:
+            out_doc.close()
+            out_doc = None
+            return jsonify({"error": "No valid pages selected to merge."}), 400
+
+        # Stamp watermark on trailing partially filled N-Up sheet
+        if global_active_page is not None:
+            stamp_watermark(global_active_page, custom_watermark, fontsize=12)
+
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name
         temp_file.close()
-        
+
         out_doc.save(temp_path)
         out_doc.close()
-        
+        out_doc = None
+
         gc.collect()
-        
-        return send_file(temp_path, as_attachment=True, download_name="PrepPrint_Merged.pdf", mimetype='application/pdf')
+        return send_and_cleanup_pdf(temp_path, "PrepPrint_Merged.pdf")
     except Exception as e:
+        if out_doc is not None:
+            out_doc.close()
+        cleanup_temp_file(temp_path)
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
+
 @app.route('/api/v1/reduce-size', methods=['POST'])
 def reduce_size_endpoint():
+    temp_path = None
+    doc = None
     try:
-        if 'file' not in request.files: return jsonify({"error": "No file part provided"}), 400
+        if 'file' not in request.files:
+            return jsonify({"error": "No file part provided"}), 400
         file = request.files['file']
-        
+
         safe_filename = secure_filename(file.filename)
-        if not safe_filename: safe_filename = "reduced_image.jpg"
+        if not safe_filename:
+            safe_filename = "reduced_image.jpg"
 
         target_kb = float(request.form.get('target_kb', '150'))
         target_bytes = target_kb * 1024
         ext = safe_filename.rsplit('.', 1)[-1].lower() if '.' in safe_filename else ''
-        
+
         if ext == 'pdf':
             doc = fitz.open(stream=file.read(), filetype="pdf")
             temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
             temp_path = temp_file.name
             temp_file.close()
-            
+
             doc.save(temp_path)
             doc.close()
+            doc = None
             gc.collect()
-            return send_file(temp_path, as_attachment=True, download_name=f"reduced_{safe_filename}", mimetype='application/pdf')
+            return send_and_cleanup_pdf(temp_path, f"reduced_{safe_filename}")
 
         elif ext in ['jpg', 'jpeg', 'png']:
             output_stream = io.BytesIO()
             img = Image.open(file.stream)
-            if img.mode in ("RGBA", "P"): img = img.convert("RGB")
+            if img.mode in ("RGBA", "P"):
+                img = img.convert("RGB")
             quality = 95
             img.save(output_stream, format="JPEG", quality=quality)
-            
+
             while output_stream.tell() > target_bytes and quality > 10:
                 quality -= 5
-                output_stream.seek(0); output_stream.truncate()
+                output_stream.seek(0)
+                output_stream.truncate()
                 img.save(output_stream, format="JPEG", quality=quality)
-                
+
             if output_stream.tell() > target_bytes:
                 scale = 0.9
                 while output_stream.tell() > target_bytes and scale > 0.3:
-                    new_width, new_height = int(img.width * scale), int(img.height * scale)
+                    new_width = max(1, int(img.width * scale))
+                    new_height = max(1, int(img.height * scale))
                     resized_img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
-                    output_stream.seek(0); output_stream.truncate()
+                    output_stream.seek(0)
+                    output_stream.truncate()
                     resized_img.save(output_stream, format="JPEG", quality=quality)
                     scale -= 0.1
 
             output_stream.seek(0)
-            return send_file(output_stream, as_attachment=True, download_name=f"reduced_{safe_filename.rsplit('.', 1)[0]}.jpg", mimetype='image/jpeg')
+            return send_file(
+                output_stream,
+                as_attachment=True,
+                download_name=f"reduced_{safe_filename.rsplit('.', 1)[0]}.jpg",
+                mimetype='image/jpeg'
+            )
         else:
             return jsonify({"error": f"Unsupported file type: {ext}"}), 400
 
     except Exception as e:
+        if doc is not None:
+            doc.close()
+        cleanup_temp_file(temp_path)
         return jsonify({"error": f"Backend Error: {str(e)}"}), 500
+
 
 @app.route('/api/v1/generate-study-materials', methods=['POST'])
 def generate_study_materials():
+    doc = None
     try:
+        if 'file' not in request.files:
+            return jsonify({"error": "No file provided"}), 400
         file = request.files['file']
         doc = fitz.open(stream=file.read(), filetype="pdf")
         extracted_text = "".join([doc[page_num].get_text() for page_num in range(min(len(doc), 30))])
         doc.close()
+        doc = None
         gc.collect()
 
         prompt = f"""
@@ -314,7 +430,10 @@ def generate_study_materials():
         response = model.generate_content(prompt)
         return jsonify(json.loads(response.text))
     except Exception as e:
+        if doc is not None:
+            doc.close()
         return jsonify({"error": f"AI Processing Error: {str(e)}"}), 500
+
 
 def order_points(pts):
     rect = np.zeros((4, 2), dtype="float32")
@@ -326,16 +445,19 @@ def order_points(pts):
     rect[3] = pts[np.argmax(diff)]
     return rect
 
+
 @app.route('/api/v1/scan/detect-corners', methods=['POST'])
 def scan_detect_corners():
     try:
-        if 'file' not in request.files: return jsonify({"error": "No file provided"}), 400
+        if 'file' not in request.files:
+            return jsonify({"error": "No file provided"}), 400
         file = request.files['file']
-        
+
         file_bytes = np.frombuffer(file.read(), np.uint8)
         image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
-        if image is None: return jsonify({"error": "Invalid image"}), 400
-        
+        if image is None:
+            return jsonify({"error": "Invalid image"}), 400
+
         orig_h, orig_w = image.shape[:2]
         ratio = orig_h / 500.0
         resized = cv2.resize(image, (int(orig_w / ratio), 500))
@@ -360,8 +482,10 @@ def scan_detect_corners():
         else:
             screenCnt = (screenCnt.reshape(4, 2) * ratio)
             corners = [
-                {"x": min(100, max(0, (pt[0] / orig_w) * 100)), 
-                 "y": min(100, max(0, (pt[1] / orig_h) * 100))} 
+                {
+                    "x": min(100, max(0, (pt[0] / orig_w) * 100)),
+                    "y": min(100, max(0, (pt[1] / orig_h) * 100))
+                }
                 for pt in screenCnt
             ]
 
@@ -370,10 +494,12 @@ def scan_detect_corners():
     except Exception as e:
         return jsonify({"error": f"Corner detection failed: {str(e)}"}), 500
 
+
 @app.route('/api/v1/scan/process', methods=['POST'])
 def scan_process():
     try:
-        if 'file' not in request.files: return jsonify({"error": "No file provided"}), 400
+        if 'file' not in request.files:
+            return jsonify({"error": "No file provided"}), 400
         file = request.files['file']
         corners_str = request.form.get('corners')
         filter_mode = request.form.get('filter_mode', 'color_enhanced')
@@ -381,8 +507,9 @@ def scan_process():
         file_bytes = np.frombuffer(file.read(), np.uint8)
         image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
 
-        if image is None: return jsonify({"error": "Backend could not decode image."}), 400
-            
+        if image is None:
+            return jsonify({"error": "Backend could not decode image."}), 400
+
         MAX_DIMENSION = 1600
         h, w = image.shape[:2]
         if max(h, w) > MAX_DIMENSION:
@@ -418,39 +545,39 @@ def scan_process():
             if filter_mode == 'color_enhanced':
                 lab = cv2.cvtColor(warped, cv2.COLOR_BGR2LAB)
                 l, a, b = cv2.split(lab)
-                dilated = cv2.dilate(l, np.ones((7,7), np.uint8))
+                dilated = cv2.dilate(l, np.ones((7, 7), np.uint8))
                 bg = cv2.medianBlur(dilated, 21)
-                diff = (255 - cv2.absdiff(l, bg)).astype(np.uint8) 
+                diff = (255 - cv2.absdiff(l, bg)).astype(np.uint8)
                 l_norm = cv2.normalize(diff, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_8UC1)
-                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
                 l_final = clahe.apply(l_norm)
                 merged = cv2.merge((l_final, a, b))
                 final_img = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
-                
+
             elif filter_mode == 'bw':
                 gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-                dilated = cv2.dilate(gray, np.ones((7,7), np.uint8))
+                dilated = cv2.dilate(gray, np.ones((7, 7), np.uint8))
                 bg = cv2.medianBlur(dilated, 21)
-                diff = (255 - cv2.absdiff(gray, bg)).astype(np.uint8) 
+                diff = (255 - cv2.absdiff(gray, bg)).astype(np.uint8)
                 final_img = cv2.adaptiveThreshold(diff, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 15, 10)
-                
+
             elif filter_mode == 'print':
                 gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-                dilated = cv2.dilate(gray, np.ones((7,7), np.uint8))
+                dilated = cv2.dilate(gray, np.ones((7, 7), np.uint8))
                 bg = cv2.medianBlur(dilated, 21)
-                diff = (255 - cv2.absdiff(gray, bg)).astype(np.uint8) 
-                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
+                diff = (255 - cv2.absdiff(gray, bg)).astype(np.uint8)
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
                 final_img = clahe.apply(diff)
 
             elif filter_mode == 'vibrant':
                 hsv = cv2.cvtColor(warped, cv2.COLOR_BGR2HSV)
-                h, s, v = cv2.split(hsv)
-                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
-                v = clahe.apply(v)
-                s = cv2.add(s, 30)
-                final_hsv = cv2.merge((h, s, v))
+                h_ch, s_ch, v_ch = cv2.split(hsv)
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                v_ch = clahe.apply(v_ch)
+                s_ch = cv2.add(s_ch, 30)
+                final_hsv = cv2.merge((h_ch, s_ch, v_ch))
                 final_img = cv2.cvtColor(final_hsv, cv2.COLOR_HSV2BGR)
-                
+
             elif filter_mode == 'high_contrast':
                 gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
                 final_img = cv2.convertScaleAbs(gray, alpha=1.5, beta=-30)
@@ -464,7 +591,10 @@ def scan_process():
                 final_img = warped
 
         is_success, buffer = cv2.imencode(".jpg", final_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        io_buf = io.BytesIO(buffer)
+        if not is_success:
+            return jsonify({"error": "Failed to encode processed image."}), 500
+
+        io_buf = io.BytesIO(buffer.tobytes())
         io_buf.seek(0)
         return send_file(io_buf, mimetype='image/jpeg', as_attachment=True, download_name="Enhanced_Document.jpg")
 
@@ -472,11 +602,15 @@ def scan_process():
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
+
 @app.route('/api/v1/scan/export-pdf', methods=['POST'])
 def scan_export_pdf():
+    temp_path = None
+    doc = None
     try:
         files = request.files.getlist('files')
-        if not files: return jsonify({"error": "No files provided"}), 400
+        if not files:
+            return jsonify({"error": "No files provided"}), 400
 
         doc = fitz.open()
         A4_W, A4_H = 595.28, 841.89
@@ -484,16 +618,16 @@ def scan_export_pdf():
         for file in files:
             img_bytes = file.read()
             page = doc.new_page(width=A4_W, height=A4_H)
-            img = Image.open(io.BytesIO(img_bytes))
-            img_w, img_h = img.width, img.height
+            with Image.open(io.BytesIO(img_bytes)) as img:
+                img_w, img_h = img.width, img.height
             img_ratio = img_w / img_h
             page_ratio = A4_W / A4_H
-            
+
             if img_ratio > page_ratio:
                 new_w, new_h = A4_W, A4_W / img_ratio
             else:
                 new_h, new_w = A4_H, A4_H * img_ratio
-                
+
             x, y = (A4_W - new_w) / 2, (A4_H - new_h) / 2
             page.insert_image(fitz.Rect(x, y, x + new_w, y + new_h), stream=img_bytes)
 
@@ -503,29 +637,127 @@ def scan_export_pdf():
 
         doc.save(temp_path)
         doc.close()
+        doc = None
         gc.collect()
-        
-        return send_file(temp_path, mimetype='application/pdf', as_attachment=True, download_name="PrepPrint_Enhanced_Scans.pdf")
+
+        return send_and_cleanup_pdf(temp_path, "PrepPrint_Enhanced_Scans.pdf")
     except Exception as e:
+        if doc is not None:
+            doc.close()
+        cleanup_temp_file(temp_path)
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
+
+@app.route('/api/v1/scan/generate-id-layout', methods=['POST'])
+def scan_generate_id_layout():
+    temp_path = None
+    out_doc = None
+    try:
+        grid_format = request.form.get('grid_format', '1x2')
+        try:
+            parts = grid_format.lower().split('x')
+            cols = max(1, min(6, int(parts[0])))
+            rows = max(1, min(6, int(parts[1])))
+        except (ValueError, IndexError):
+            cols, rows = 1, 2
+
+        total_slots = cols * rows
+        margin = 20
+        gap = 12
+        cell_w = (A4_PORTRAIT_W - (2 * margin) - ((cols - 1) * gap)) / cols
+        cell_h = (A4_PORTRAIT_H - (2 * margin) - ((rows - 1) * gap)) / rows
+
+        out_doc = fitz.open()
+        page = out_doc.new_page(width=A4_PORTRAIT_W, height=A4_PORTRAIT_H)
+
+        placed_any = False
+        for idx in range(total_slots):
+            file_key = f'file_{idx}'
+            if file_key not in request.files:
+                continue
+
+            uploaded = request.files[file_key]
+            file_bytes = uploaded.read()
+            if not file_bytes:
+                continue
+
+            placed_any = True
+            r = idx // cols
+            c = idx % cols
+            x0 = margin + c * (cell_w + gap)
+            y0 = margin + r * (cell_h + gap)
+            cell_rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+
+            safe_name = secure_filename(uploaded.filename or '').lower()
+            is_pdf = (uploaded.mimetype == 'application/pdf') or safe_name.endswith('.pdf')
+
+            if is_pdf:
+                src_doc = fitz.open(stream=file_bytes, filetype="pdf")
+                try:
+                    if len(src_doc) > 0:
+                        src_rect = src_doc[0].rect
+                        scale = min(cell_rect.width / src_rect.width, cell_rect.height / src_rect.height)
+                        fit_w = src_rect.width * scale
+                        fit_h = src_rect.height * scale
+                        dx = (cell_rect.width - fit_w) / 2
+                        dy = (cell_rect.height - fit_h) / 2
+                        fit_rect = fitz.Rect(
+                            cell_rect.x0 + dx,
+                            cell_rect.y0 + dy,
+                            cell_rect.x0 + dx + fit_w,
+                            cell_rect.y0 + dy + fit_h
+                        )
+                        page.show_pdf_page(fit_rect, src_doc, 0)
+                finally:
+                    src_doc.close()
+            else:
+                page.insert_image(cell_rect, stream=file_bytes, keep_proportion=True)
+
+            page.draw_rect(cell_rect, color=(0.85, 0.85, 0.85), width=0.5)
+
+        if not placed_any:
+            out_doc.close()
+            out_doc = None
+            return jsonify({"error": "No valid files provided for ID layout."}), 400
+
+        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
+        temp_path = temp_file.name
+        temp_file.close()
+
+        out_doc.save(temp_path)
+        out_doc.close()
+        out_doc = None
+        gc.collect()
+
+        return send_and_cleanup_pdf(temp_path, "PrepPrint_ID_Layout.pdf")
+    except Exception as e:
+        if out_doc is not None:
+            out_doc.close()
+        cleanup_temp_file(temp_path)
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route('/api/v1/studio/passport-sheet', methods=['POST'])
 def generate_passport_sheet():
+    temp_path = None
+    doc = None
     try:
-        if 'file' not in request.files: return jsonify({"error": "No file provided"}), 400
+        if 'file' not in request.files:
+            return jsonify({"error": "No file provided"}), 400
         file = request.files['file']
         img_bytes = file.read()
-        
+
         doc = fitz.open()
         PAPER_W, PAPER_H = 288, 432
         PHOTO_W, PHOTO_H = 99, 127
-        
+
         page = doc.new_page(width=PAPER_W, height=PAPER_H)
-        
+
         margin_x = (PAPER_W - (2 * PHOTO_W)) / 3
         margin_y = (PAPER_H - (3 * PHOTO_H)) / 4
-        
+
         for row in range(3):
             for col in range(2):
                 x0 = margin_x + col * (PHOTO_W + margin_x)
@@ -540,29 +772,40 @@ def generate_passport_sheet():
 
         doc.save(temp_path)
         doc.close()
+        doc = None
         gc.collect()
-        
-        return send_file(temp_path, mimetype='application/pdf', as_attachment=True, download_name="Passport_Print_Sheet_4x6.pdf")
+
+        return send_and_cleanup_pdf(temp_path, "Passport_Print_Sheet_4x6.pdf")
     except Exception as e:
+        if doc is not None:
+            doc.close()
+        cleanup_temp_file(temp_path)
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
+
 
 @app.route('/assets/<path:path>')
 def serve_assets(path):
     assets_dir = os.path.join(DIST_DIR, 'assets')
     return send_from_directory(assets_dir, path)
 
+
 @app.route('/', defaults={'path': ''})
 @app.route('/<path:path>')
 def serve(path):
     if path.startswith('api/'):
-        return "API route not found", 404
-        
+        return jsonify({"error": "API route not found"}), 404
+
     target_file = os.path.join(DIST_DIR, path)
     if path != "" and os.path.exists(target_file):
         return send_from_directory(DIST_DIR, path)
-    else:
+
+    index_file = os.path.join(DIST_DIR, 'index.html')
+    if os.path.exists(index_file):
         return send_from_directory(DIST_DIR, 'index.html')
+
+    return jsonify({"status": "ok", "service": "PrepPrint API"}), 200
+
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=PORT, debug=(ENVIRONMENT == "development"))
