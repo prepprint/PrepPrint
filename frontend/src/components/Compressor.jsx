@@ -33,11 +33,30 @@ const CROP_PRESETS = [
 
 const stripExt = (name) => (name || '').replace(/\.[^/.]+$/, '');
 
+const stripKnownExt = (name) =>
+  (name || '').replace(/\.(pdf|jpe?g|png|webp|zip)$/i, '');
+
 const sanitizeFilename = (name) =>
-  (name || '')
-    .replace(/[\\/:*?"<>|]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  stripKnownExt(
+    (name || '')
+      .replace(/[\\/:*?"<>|]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  ).trim();
+
+// Force application/octet-stream on download so Android Chrome & WhatsApp
+// obey the exact .jpg filename instead of auto-appending .jpeg
+const triggerExactDownload = (blob, fileName) => {
+  const exactBlob = new Blob([blob], { type: 'application/octet-stream' });
+  const dlUrl = URL.createObjectURL(exactBlob);
+  const link = document.createElement('a');
+  link.href = dlUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+};
 
 const formatBytes = (bytes) => {
   if (!bytes && bytes !== 0) return '0 KB';
@@ -1487,13 +1506,18 @@ export default function Compressor() {
                       )}
                     </div>
 
-                    <a
-                      href={singleResult.url}
-                      download={`${sanitizeFilename(singleResult.baseName) || singleResult.defaultBase}.${singleResult.ext}`}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerExactDownload(
+                          singleResult.blob,
+                          `${sanitizeFilename(singleResult.baseName) || singleResult.defaultBase}.${singleResult.ext}`
+                        )
+                      }
                       className="w-full py-2.5 font-bold rounded-lg transition-all bg-green-600 hover:bg-green-700 text-white shadow-md flex justify-center items-center gap-2 text-sm"
                     >
                       <Download className="w-4 h-4" /> Download File
-                    </a>
+                    </button>
                   </div>
                 )}
 
@@ -1595,14 +1619,14 @@ export default function Compressor() {
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
-                                  <a
-                                    href={res.url}
-                                    download={downloadName}
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerExactDownload(res.blob, downloadName)}
                                     title={`Download ${downloadName}`}
                                     className="p-1.5 rounded-md bg-green-600 hover:bg-green-700 text-white shadow-sm transition-colors"
                                   >
                                     <Download className="w-3.5 h-3.5" />
-                                  </a>
+                                  </button>
                                 </div>
                               </div>
                             )}
