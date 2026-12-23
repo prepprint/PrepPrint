@@ -98,10 +98,10 @@ def hex_to_rgb(hex_color):
     return (0.0, 0.0, 0.0)
 
 
-def stamp_watermark(page, custom_watermark, fontsize=12):
+def stamp_watermark(page, custom_watermark, fontsize=9, x_margin=18):
     if custom_watermark and custom_watermark.strip():
         page.insert_text(
-            (20, page.rect.height - 20),
+            (max(16.0, float(x_margin)), page.rect.height - 7.5),
             custom_watermark.strip(),
             fontsize=fontsize,
             color=(1, 0, 0)
@@ -154,7 +154,7 @@ def resolve_grid_dimensions(
 def get_grid_layout(
     n_up, orientation, paper_size='a4', page_margin=10, slide_gap=6,
     gutter_type='none', is_odd_page=True, ref_w=16.0, ref_h=9.0,
-    grid_layout='auto'
+    grid_layout='auto', reserve_footer_pt=0.0
 ):
     page_w, page_h = get_paper_dimensions(paper_size, orientation)
 
@@ -167,7 +167,7 @@ def get_grid_layout(
         avail_w, h_offset = page_w - 36, 36 if is_odd_page else 0
 
     printable_w = max(20.0, avail_w - (2 * page_margin))
-    printable_h = max(20.0, page_h - (2 * page_margin))
+    printable_h = max(20.0, page_h - (2 * page_margin) - max(0.0, float(reserve_footer_pt)))
 
     rows, cols = resolve_grid_dimensions(
         n_up, orientation, grid_layout, printable_w, printable_h, slide_gap, ref_w, ref_h
@@ -210,7 +210,8 @@ def apply_inversion(page, render_rect, do_invert):
 
 def finalize_pdf_pages(
     out_doc, do_invert, custom_watermark, n_up,
-    outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0)
+    outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0),
+    page_margin=10
 ):
     # 1. Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
     if do_invert and hasattr(out_doc, "bake"):
@@ -223,10 +224,10 @@ def finalize_pdf_pages(
             if 0 <= page_idx < len(out_doc):
                 out_doc[page_idx].draw_rect(rect, color=outline_rgb, width=0.75)
 
-    # 3. Stamp red watermark LAST on top of baked content and outlines
-    wm_fontsize = 14 if n_up == 1 else 12
+    # 3. Stamp red watermark LAST inside the reserved bottom footer strip (never overlapping slides)
+    wm_fontsize = 10 if n_up == 1 else 9
     for out_page in out_doc:
-        stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize)
+        stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize, x_margin=max(16.0, page_margin))
 
 
 def process_pdf_pages(
@@ -234,7 +235,7 @@ def process_pdf_pages(
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=6,
     show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
     current_rect_idx=0, new_page=None, active_grid_rects=None,
-    outline_rects=None
+    outline_rects=None, reserve_footer_pt=0.0
 ):
 
     def create_new_page(ref_w, ref_h):
@@ -242,7 +243,8 @@ def process_pdf_pages(
         grid_rects, max_per_page, target_w, target_h = get_grid_layout(
             n_up, orientation, paper_size=paper_size, page_margin=page_margin,
             slide_gap=slide_gap, gutter_type=gutter_type, is_odd_page=is_odd_sheet,
-            ref_w=ref_w, ref_h=ref_h, grid_layout=grid_layout
+            ref_w=ref_w, ref_h=ref_h, grid_layout=grid_layout,
+            reserve_footer_pt=reserve_footer_pt
         )
         new_p = out_doc.new_page(width=target_w, height=target_h)
         return new_p, grid_rects, max_per_page
@@ -325,18 +327,21 @@ def process_pdf_endpoint():
         if not page_indices:
             return jsonify({"error": "No valid pages selected to process."}), 400
 
+        reserve_footer_pt = 20.0 if (custom_watermark and custom_watermark.strip()) else 0.0
         out_doc = fitz.open()
         outline_rects = []
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
             paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
             slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
-            grid_layout=grid_layout, outline_rects=outline_rects
+            grid_layout=grid_layout, outline_rects=outline_rects,
+            reserve_footer_pt=reserve_footer_pt
         )
 
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
-            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb
+            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
+            page_margin=page_margin
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
@@ -385,6 +390,7 @@ def merge_pdfs_endpoint():
     temp_path = None
     out_doc = None
     try:
+        reserve_footer_pt = 20.0 if (custom_watermark and custom_watermark.strip()) else 0.0
         out_doc = fitz.open()
         outline_rects = []
         global_rect_idx, global_active_page, global_grid_rects = 0, None, None
@@ -401,7 +407,7 @@ def merge_pdfs_endpoint():
                         slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
                         grid_layout=grid_layout, current_rect_idx=global_rect_idx,
                         new_page=global_active_page, active_grid_rects=global_grid_rects,
-                        outline_rects=outline_rects
+                        outline_rects=outline_rects, reserve_footer_pt=reserve_footer_pt
                     )
             finally:
                 doc.close()
@@ -415,7 +421,8 @@ def merge_pdfs_endpoint():
 
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
-            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb
+            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
+            page_margin=page_margin
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")

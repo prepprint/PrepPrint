@@ -173,43 +173,41 @@ function LandingPage() {
 
   return (
     <div className="w-full animate-page-in">
-      {/* Compact Editorial Title Bar — puts the core workbench immediately above the fold */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 pb-4">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-4 border-b border-paper-200/90 dark:border-studio-800/90">
-          <div className="min-w-0">
-            <h1 className="text-2xl sm:text-[30px] font-extrabold tracking-[-0.03em] leading-tight text-ink dark:text-ink-dark">
-              Smart Slide Printer
-            </h1>
-            <p className="text-sm text-ink-muted dark:text-ink-darkMuted mt-1">
-              Invert dark lecture PDFs to save ink and arrange crisp N-up A4 sheets for printing.
-            </p>
-          </div>
-          <div className="inline-flex items-center gap-2 self-start md:self-auto px-2.5 py-1 rounded-full bg-white dark:bg-studio-900 border border-paper-200 dark:border-studio-800 shadow-studio-sm shrink-0">
+      {/* Bold Centered Editorial Hero — strong presence, zero clutter above the core tool */}
+      <section className="w-full border-b border-paper-200/80 dark:border-studio-800/80 bg-studio-grid">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-8 pb-7 sm:pt-11 sm:pb-9 text-center">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/95 dark:bg-studio-900/95 border border-paper-200 dark:border-studio-800 shadow-studio-sm mb-4">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-            <span className="font-mono text-[11px] font-medium text-ink-muted dark:text-ink-darkMuted">
-              Vector Pipeline · Zero Storage
+            <span className="font-mono text-[11px] font-medium tracking-wide uppercase text-ink-muted dark:text-ink-darkMuted">
+              Student Print Studio · Zero Storage
             </span>
           </div>
+
+          <h1 className="text-3xl sm:text-[44px] font-extrabold tracking-[-0.035em] leading-[1.08] text-ink dark:text-ink-dark mb-3">
+            Print-ready notes, in seconds.
+          </h1>
+
+          <p className="text-[15px] sm:text-base text-ink-muted dark:text-ink-darkMuted leading-relaxed max-w-xl mx-auto">
+            Invert dark lecture PDFs to save ink and arrange crisp N-up A4 sheets—fast, clean, and built for students.
+          </p>
         </div>
       </section>
 
-      {/* Core Hero Workspace */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-10">
+      {/* Core Workspace: Centered Step-by-Step Smart Slide Printer */}
+      <section className="max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-12">
         <FileUpload />
       </section>
 
-      {/* Subordinate Companion Tools — cleanly below the core workbench */}
-      <section className="w-full border-t border-paper-200/80 dark:border-studio-800/80 bg-white/45 dark:bg-studio-900/25">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
-          <div className="flex items-baseline justify-between gap-4 mb-4">
-            <div>
-              <h2 className="text-xs font-mono font-semibold uppercase tracking-[0.08em] text-ink-muted dark:text-ink-darkMuted">
-                More in PrepPrint Studio
-              </h2>
-              <p className="text-sm font-semibold text-ink dark:text-ink-dark mt-0.5">
-                Everything else you need for notes &amp; exam applications
-              </p>
-            </div>
+      {/* Subordinate Companion Tools — cleanly presented below the core tool */}
+      <section className="w-full border-t border-paper-200/80 dark:border-studio-800/80 bg-white/50 dark:bg-studio-900/30">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-9 sm:py-11">
+          <div className="text-center sm:text-left mb-5">
+            <h2 className="text-xs font-mono font-semibold uppercase tracking-[0.08em] text-ink-muted dark:text-ink-darkMuted">
+              More in PrepPrint Studio
+            </h2>
+            <p className="text-base font-bold tracking-[-0.015em] text-ink dark:text-ink-dark mt-1">
+              More tools for exam forms, scans &amp; ID sheets
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
