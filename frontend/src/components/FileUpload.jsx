@@ -1,6 +1,6 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers, ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap } from 'lucide-react';
+import { UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers, ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check } from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
   1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2],
@@ -22,6 +22,14 @@ const OUTLINE_PRESETS = [
   { label: 'Blue', value: '#2563eb' },
   { label: 'Red', value: '#dc2626' }
 ];
+
+const stripPdfExt = (name) => (name || '').replace(/\.pdf$/i, '');
+
+const sanitizeFilename = (name) =>
+  (name || '')
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
@@ -56,7 +64,11 @@ export function FileUpload() {
   const [isGlobalProcessing, setIsGlobalProcessing] = useState(false);
   const [watermark, setWatermark] = useState('Optimized by PrepPrint.in');
   const [isMerging, setIsMerging] = useState(false);
+  const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
+
+  const [editingFileId, setEditingFileId] = useState(null);
+  const [editingName, setEditingName] = useState('');
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
@@ -249,7 +261,7 @@ export function FileUpload() {
     const newFiles = acceptedFiles.map(file => {
       const id = Math.random().toString(36).substring(7);
       generateThumbnails(file, id);
-      return { id, file, status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
+      return { id, file, customName: '', status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
     });
     setFiles(prev => [...prev, ...newFiles].slice(0, 25));
   }, [pdfJsLoaded]);
@@ -258,7 +270,31 @@ export function FileUpload() {
     onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
   });
 
+  const startRenaming = (fileItem) => {
+    setEditingFileId(fileItem.id);
+    setEditingName(fileItem.customName || stripPdfExt(fileItem.file.name));
+  };
+
+  const commitRename = (fileId) => {
+    const cleaned = sanitizeFilename(editingName);
+    setFiles(prev => prev.map(f => {
+      if (f.id !== fileId) return f;
+      const origBase = stripPdfExt(f.file.name);
+      // Empty input resets back to default PrepPrint_ naming
+      const nextCustom = !cleaned || cleaned === `PrepPrint_${origBase}` ? '' : cleaned;
+      return { ...f, customName: nextCustom };
+    }));
+    setEditingFileId(null);
+    setEditingName('');
+  };
+
+  const cancelRename = () => {
+    setEditingFileId(null);
+    setEditingName('');
+  };
+
   const removeFile = (id) => {
+    if (editingFileId === id) cancelRename();
     setFiles(prev => prev.filter(f => f.id !== id));
     setPageMaps(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
     setFileAspects(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
@@ -268,6 +304,9 @@ export function FileUpload() {
     setFiles([]);
     setPageMaps({});
     setFileAspects({});
+    setMergedFilename('');
+    setEditingFileId(null);
+    setEditingName('');
     setActiveModalFile(null);
   };
 
@@ -302,7 +341,7 @@ export function FileUpload() {
     setSplitEnd('');
   };
 
-  const processSingleFile = async (fileId, currentFile) => {
+  const processSingleFile = async (fileId, currentFile, customName) => {
     const updateFile = (updates) => setFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...updates } : f));
 
     const filePages = pageMaps[fileId];
@@ -341,11 +380,16 @@ export function FileUpload() {
         throw new Error(errData.error || 'Server busy or waking up. Try again.');
       }
 
+      const cleanedCustom = sanitizeFilename(customName);
+      const downloadName = cleanedCustom
+        ? `${cleanedCustom}.pdf`
+        : `PrepPrint_${stripPdfExt(currentFile.name)}.pdf`;
+
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
-      link.download = invertColors ? `inverted_${currentFile.name}` : `processed_${currentFile.name}`;
+      link.download = downloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -401,11 +445,14 @@ export function FileUpload() {
         throw new Error(errData.error || 'Merge failed. Server may be waking up.');
       }
 
+      const cleanedMerged = sanitizeFilename(mergedFilename);
+      const mergedDownloadName = cleanedMerged ? `${cleanedMerged}.pdf` : 'PrepPrint_Merged.pdf';
+
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
-      link.download = `PrepPrint_Merged.pdf`;
+      link.download = mergedDownloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -419,6 +466,7 @@ export function FileUpload() {
   };
 
   const handleProcessAll = async () => {
+    if (editingFileId) cancelRename();
     setGameScore(0);
     setIsGlobalProcessing(true);
     if (isMerging && files.length > 1) {
@@ -427,7 +475,7 @@ export function FileUpload() {
       const shouldReprocessAll = files.every(f => f.status === 'success');
       for (let i = 0; i < files.length; i++) {
         if (shouldReprocessAll || files[i].status === 'idle' || files[i].status === 'error') {
-          await processSingleFile(files[i].id, files[i].file);
+          await processSingleFile(files[i].id, files[i].file, files[i].customName);
         }
       }
     }
@@ -720,9 +768,27 @@ export function FileUpload() {
       {hasFiles && (
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm transition-colors">
           {files.length > 1 && (
-            <div className="flex items-center mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50">
-              <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
-              <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
+            <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 space-y-2.5">
+              <div className="flex items-center">
+                <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
+                <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
+              </div>
+              {isMerging && (
+                <div className="flex items-center gap-2 pl-7">
+                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 flex-shrink-0">Output Name:</span>
+                  <div className="flex-1 flex items-center max-w-sm bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                    <input
+                      type="text"
+                      value={mergedFilename}
+                      onChange={(e) => setMergedFilename(e.target.value)}
+                      disabled={isGlobalProcessing}
+                      placeholder="PrepPrint_Merged"
+                      className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                    />
+                    <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -730,19 +796,69 @@ export function FileUpload() {
             {files.map((f, index) => {
               const pagesData = pageMaps[f.id] || [];
               const excludedCount = pagesData.filter(p => !p.keep).length;
+              const isEditingThis = editingFileId === f.id;
+              const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
+
               return (
                 <div key={f.id} className="p-3 border rounded-lg border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30 transition-colors">
-                  <div className="flex justify-between items-center mb-2">
-                    <div className="flex items-center space-x-3 overflow-hidden pr-4">
+                  <div className="flex justify-between items-center mb-2 gap-2">
+                    <div className="flex items-center space-x-3 overflow-hidden flex-1 min-w-0">
                       <FileText className={`w-5 h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
-                      <div className="flex flex-col min-w-0">
-                        <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate"><span className="font-bold mr-2 text-gray-400">{index + 1}.</span>{f.file.name}</span>
+                      <div className="flex flex-col min-w-0 flex-1">
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                onBlur={() => commitRename(f.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitRename(f.id);
+                                  if (e.key === 'Escape') cancelRename();
+                                }}
+                                placeholder={`PrepPrint_${stripPdfExt(f.file.name)}`}
+                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                              />
+                              <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
+                            </div>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => commitRename(f.id)}
+                              title="Save name"
+                              className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
+                              title="Click to rename output file"
+                              className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                            >
+                              <span className="font-bold mr-2 text-gray-400">{index + 1}.</span>
+                              {displayName}
+                            </span>
+                            {f.customName && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
+                                Renamed
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {pagesData.length > 0 && <span className="text-xs text-gray-400 mt-0.5">Total Pages: {pagesData.length} {excludedCount > 0 && `(${excludedCount} page(s) sliced out)`}</span>}
                       </div>
                     </div>
-                    <div className="flex items-center space-x-1">
+                    <div className="flex items-center space-x-1 flex-shrink-0">
                       {f.status !== 'processing' && !isGlobalProcessing && (
                         <>
+                          {!isEditingThis && (
+                            <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
+                          )}
                           <button onClick={() => setActiveModalFile(f)} title="Slice Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
                           <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
                           <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-5 h-5" /></button>
@@ -812,7 +928,7 @@ export function FileUpload() {
           <div className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150">
             <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gray-50 dark:bg-gray-900/50">
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.file.name}</h3>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Keeping <span className="font-semibold text-blue-600">{pageMaps[activeModalFile.id].filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{pageMaps[activeModalFile.id].filter(p => !p.keep).length}</span> pages</p>
               </div>
               <div className="flex items-center space-x-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">

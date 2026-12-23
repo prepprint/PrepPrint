@@ -4,7 +4,7 @@ import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   UploadCloud, Image as ImageIcon, FileText, Download,
-  Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles
+  Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles, Pencil, Check
 } from 'lucide-react';
 
 const EXAM_PRESETS = [
@@ -21,6 +21,14 @@ const OUTPUT_FORMATS = [
   { value: 'jpeg', label: 'JPEG (.jpeg)' },
   { value: 'png', label: 'PNG (.png)' }
 ];
+
+const stripExt = (name) => (name || '').replace(/\.[^/.]+$/, '');
+
+const sanitizeFilename = (name) =>
+  (name || '')
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 const formatBytes = (bytes) => {
   if (!bytes && bytes !== 0) return '0 KB';
@@ -144,14 +152,21 @@ export default function Compressor() {
   const [files, setFiles] = useState([]);
   const [targetKb, setTargetKb] = useState(150);
   const [outputFormat, setOutputFormat] = useState('same');
+  const [combinedName, setCombinedName] = useState('');
   const [pdfJsLoaded, setPdfJsLoaded] = useState(false);
+
+  const [editingFileId, setEditingFileId] = useState(null);
+  const [editingName, setEditingName] = useState('');
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
   const [resultBlob, setResultBlob] = useState(null);
   const [resultUrl, setResultUrl] = useState(null);
-  const [resultFilename, setResultFilename] = useState('');
+  const [resultBaseName, setResultBaseName] = useState('');
+  const [resultDefaultBase, setResultDefaultBase] = useState('');
+  const [resultExt, setResultExt] = useState('');
   const [resultIsZip, setResultIsZip] = useState(false);
+  const [isEditingResultName, setIsEditingResultName] = useState(false);
   const [error, setError] = useState('');
 
   const filesRef = useRef(files);
@@ -189,8 +204,11 @@ export default function Compressor() {
     if (resultUrl) URL.revokeObjectURL(resultUrl);
     setResultBlob(null);
     setResultUrl(null);
-    setResultFilename('');
+    setResultBaseName('');
+    setResultDefaultBase('');
+    setResultExt('');
     setResultIsZip(false);
+    setIsEditingResultName(false);
   };
 
   const onDrop = useCallback((acceptedFiles) => {
@@ -201,6 +219,7 @@ export default function Compressor() {
     const mapped = acceptedFiles.map((file) => ({
       id: Math.random().toString(36).substring(7),
       file,
+      customName: '',
       isPdf: file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
       previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null
     }));
@@ -220,7 +239,32 @@ export default function Compressor() {
     disabled: isProcessing
   });
 
+  const startRenamingFile = (item) => {
+    setEditingFileId(item.id);
+    setEditingName(item.customName || stripExt(item.file.name));
+  };
+
+  const commitRenameFile = (id) => {
+    const cleaned = sanitizeFilename(editingName);
+    setFiles((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const origBase = stripExt(item.file.name);
+        const nextCustom = !cleaned || cleaned === `PrepPrint_${origBase}` ? '' : cleaned;
+        return { ...item, customName: nextCustom };
+      })
+    );
+    setEditingFileId(null);
+    setEditingName('');
+  };
+
+  const cancelRenameFile = () => {
+    setEditingFileId(null);
+    setEditingName('');
+  };
+
   const removeFile = (id) => {
+    if (editingFileId === id) cancelRenameFile();
     const target = files.find((f) => f.id === id);
     if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
     setFiles((prev) => prev.filter((f) => f.id !== id));
@@ -232,6 +276,8 @@ export default function Compressor() {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
     });
     setFiles([]);
+    setCombinedName('');
+    cancelRenameFile();
     clearResult();
     setError('');
   };
@@ -286,6 +332,8 @@ export default function Compressor() {
 
   const handleCompress = async () => {
     if (files.length === 0) return;
+    if (editingFileId) cancelRenameFile();
+
     const safeKb = Math.max(10, Number(targetKb) || 150);
     const targetBytes = safeKb * 1024;
 
@@ -339,13 +387,22 @@ export default function Compressor() {
         setProgressMsg('Finalizing compressed PDF...');
         const pdfBytes = await pdfDoc.save();
         const finalBlob = new Blob([pdfBytes], { type: 'application/pdf' });
-        const baseName = files[0].file.name.replace(/\.[^/.]+$/, '');
-        const outName =
-          files.length > 1 ? `PrepPrint_Compressed_${files.length}files.pdf` : `compressed_${baseName}.pdf`;
+
+        const origBase = stripExt(files[0].file.name);
+        const defaultBase =
+          files.length > 1
+            ? `PrepPrint_Compressed_${files.length}files`
+            : `PrepPrint_${origBase}`;
+        const chosenBase =
+          files.length > 1
+            ? sanitizeFilename(combinedName) || defaultBase
+            : sanitizeFilename(files[0].customName) || defaultBase;
 
         setResultBlob(finalBlob);
         setResultUrl(URL.createObjectURL(finalBlob));
-        setResultFilename(outName);
+        setResultBaseName(chosenBase);
+        setResultDefaultBase(defaultBase);
+        setResultExt('pdf');
         setResultIsZip(false);
       } else {
         // Image output: JPG, JPEG, or PNG (single file direct download, multiple pages/files as ZIP)
@@ -355,13 +412,15 @@ export default function Compressor() {
           const item = files[fIdx];
           const fmt = outputFormat === 'same' ? resolveFormatForFile(item.file) : outputFormat;
           const imgFmt = fmt === 'pdf' ? 'jpg' : fmt;
-          const baseName = item.file.name.replace(/\.[^/.]+$/, '');
+          const origBase = stripExt(item.file.name);
+          const itemCustom = sanitizeFilename(item.customName);
+          const itemBase = itemCustom || `PrepPrint_${origBase}`;
 
           const renderedPages = await renderFileToCanvases(item, imgFmt === 'png', setProgressMsg);
 
           for (let pIdx = 0; pIdx < renderedPages.length; pIdx++) {
             setProgressMsg(
-              `Compressing ${baseName}${renderedPages.length > 1 ? ` (Page ${pIdx + 1})` : ''}...`
+              `Compressing ${itemCustom || origBase}${renderedPages.length > 1 ? ` (Page ${pIdx + 1})` : ''}...`
             );
             const { canvas } = renderedPages[pIdx];
             const imgBlob = await compressCanvasToTarget(canvas, imgFmt, targetBytes);
@@ -369,7 +428,10 @@ export default function Compressor() {
 
             const suffix = renderedPages.length > 1 ? `_page${pIdx + 1}` : '';
             outputs.push({
-              name: `compressed_${baseName}${suffix}.${imgFmt}`,
+              baseName: `${itemBase}${suffix}`,
+              defaultBase: `PrepPrint_${origBase}${suffix}`,
+              ext: imgFmt,
+              name: `${itemBase}${suffix}.${imgFmt}`,
               blob: imgBlob
             });
           }
@@ -378,16 +440,36 @@ export default function Compressor() {
         if (outputs.length === 1) {
           setResultBlob(outputs[0].blob);
           setResultUrl(URL.createObjectURL(outputs[0].blob));
-          setResultFilename(outputs[0].name);
+          setResultBaseName(outputs[0].baseName);
+          setResultDefaultBase(outputs[0].defaultBase);
+          setResultExt(outputs[0].ext);
           setResultIsZip(false);
         } else {
           setProgressMsg(`Packing ${outputs.length} images into ZIP...`);
           const zip = new JSZip();
-          outputs.forEach((out) => zip.file(out.name, out.blob));
+          const usedNames = new Set();
+          outputs.forEach((out) => {
+            let uniqueName = out.name;
+            let counter = 2;
+            while (usedNames.has(uniqueName)) {
+              uniqueName = `${out.baseName}_${counter}.${out.ext}`;
+              counter++;
+            }
+            usedNames.add(uniqueName);
+            zip.file(uniqueName, out.blob);
+          });
           const zipBlob = await zip.generateAsync({ type: 'blob' });
+          const defaultZipBase = `PrepPrint_Compressed_${firstFormat.toUpperCase()}`;
+          const chosenZipBase =
+            files.length > 1
+              ? sanitizeFilename(combinedName) || defaultZipBase
+              : sanitizeFilename(files[0].customName) || defaultZipBase;
+
           setResultBlob(zipBlob);
           setResultUrl(URL.createObjectURL(zipBlob));
-          setResultFilename(`PrepPrint_Compressed_${firstFormat.toUpperCase()}.zip`);
+          setResultBaseName(chosenZipBase);
+          setResultDefaultBase(defaultZipBase);
+          setResultExt('zip');
           setResultIsZip(true);
         }
       }
@@ -408,6 +490,12 @@ export default function Compressor() {
 
   const isPreviewableImage =
     resultUrl && !resultIsZip && resultBlob && resultBlob.type.startsWith('image/');
+
+  const combinedIsPdf =
+    outputFormat === 'pdf' ||
+    (outputFormat === 'same' && files.length > 0 && files.every((f) => f.isPdf));
+
+  const finalDownloadFilename = `${sanitizeFilename(resultBaseName) || resultDefaultBase || 'PrepPrint_Output'}.${resultExt || 'pdf'}`;
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4 pb-12">
@@ -526,7 +614,7 @@ export default function Compressor() {
 
           {/* Uploaded File Queue */}
           {files.length > 0 && (
-            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm space-y-2">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm space-y-2.5">
               <div className="flex items-center justify-between pb-1 border-b border-gray-100 dark:border-gray-800">
                 <span className="text-xs font-bold text-gray-500 uppercase">
                   Selected Files ({files.length}) · {formatBytes(totalOriginalBytes)}
@@ -540,36 +628,124 @@ export default function Compressor() {
                   <Trash2 className="w-3.5 h-3.5" /> Clear All
                 </button>
               </div>
-              <div className="max-h-40 overflow-y-auto space-y-1.5">
-                {files.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/40 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {item.isPdf ? (
-                        <FileText className="w-4 h-4 text-blue-500 flex-shrink-0" />
-                      ) : (
-                        <ImageIcon className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-                      )}
-                      <span className="font-semibold text-gray-700 dark:text-gray-200 truncate">
-                        {item.file.name}
-                      </span>
-                      <span className="text-gray-400 flex-shrink-0">
-                        ({formatBytes(item.file.size)})
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isProcessing}
-                      onClick={() => removeFile(item.id)}
-                      className="p-1 text-gray-400 hover:text-red-500"
+
+              <div className="max-h-48 overflow-y-auto space-y-1.5">
+                {files.map((item) => {
+                  const isEditingThis = editingFileId === item.id;
+                  const targetExt = resolveFormatForFile(item.file);
+                  const displayName = item.customName
+                    ? `${item.customName}.${targetExt}`
+                    : item.file.name;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/40 text-xs"
                     >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {item.isPdf ? (
+                          <FileText className="w-4 h-4 text-blue-500 flex-shrink-0" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                        )}
+
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                            <div className="flex items-center flex-1 bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingName}
+                                onChange={(e) => setEditingName(e.target.value)}
+                                onBlur={() => commitRenameFile(item.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitRenameFile(item.id);
+                                  if (e.key === 'Escape') cancelRenameFile();
+                                }}
+                                placeholder={`PrepPrint_${stripExt(item.file.name)}`}
+                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                              />
+                              <span className="px-2 py-1 text-[10px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">
+                                .{targetExt}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => commitRenameFile(item.id)}
+                              title="Save name"
+                              className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              onClick={() => !isProcessing && startRenamingFile(item)}
+                              title="Click to rename"
+                              className="font-semibold text-gray-700 dark:text-gray-200 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                            >
+                              {displayName}
+                            </span>
+                            {item.customName && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
+                                Renamed
+                              </span>
+                            )}
+                            <span className="text-gray-400 flex-shrink-0">
+                              ({formatBytes(item.file.size)})
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        {!isEditingThis && (
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => startRenamingFile(item)}
+                            title="Rename file"
+                            className="p-1 text-gray-400 hover:text-blue-500 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => removeFile(item.id)}
+                          className="p-1 text-gray-400 hover:text-red-500"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
+
+              {files.length > 1 && (
+                <div className="pt-2 border-t border-gray-100 dark:border-gray-800 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <span className="text-xs font-bold text-gray-500 dark:text-gray-400 flex-shrink-0">
+                    {combinedIsPdf ? 'Combined PDF Name:' : 'Output ZIP Name:'}
+                  </span>
+                  <div className="flex-1 flex items-center bg-gray-50 dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                    <input
+                      type="text"
+                      value={combinedName}
+                      disabled={isProcessing}
+                      onChange={(e) => setCombinedName(e.target.value)}
+                      placeholder={combinedIsPdf ? `PrepPrint_Compressed_${files.length}files` : 'PrepPrint_Compressed'}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                    />
+                    <span className="px-2.5 py-1.5 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">
+                      {combinedIsPdf ? '.pdf' : '.zip'}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -640,13 +816,82 @@ export default function Compressor() {
                 </div>
 
                 {resultUrl && (
-                  <a
-                    href={resultUrl}
-                    download={resultFilename}
-                    className="w-full py-2.5 font-bold rounded-lg transition-all bg-green-600 hover:bg-green-700 text-white shadow-md flex justify-center items-center gap-2 text-sm"
-                  >
-                    <Download className="w-4 h-4" /> Download {resultIsZip ? 'ZIP' : 'File'}
-                  </a>
+                  <div className="w-full space-y-2.5">
+                    {/* Instant Post-Compression Rename */}
+                    <div className="w-full bg-gray-50 dark:bg-gray-800/40 border border-gray-200 dark:border-gray-700 rounded-lg p-2">
+                      {isEditingResultName ? (
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center flex-1 min-w-0 bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={resultBaseName}
+                              onChange={(e) => setResultBaseName(e.target.value)}
+                              onBlur={() => {
+                                const cleaned = sanitizeFilename(resultBaseName);
+                                setResultBaseName(cleaned || resultDefaultBase);
+                                setIsEditingResultName(false);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const cleaned = sanitizeFilename(resultBaseName);
+                                  setResultBaseName(cleaned || resultDefaultBase);
+                                  setIsEditingResultName(false);
+                                }
+                                if (e.key === 'Escape') {
+                                  setIsEditingResultName(false);
+                                }
+                              }}
+                              placeholder={resultDefaultBase}
+                              className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                            />
+                            <span className="px-2 py-1 text-[10px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">
+                              .{resultExt}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const cleaned = sanitizeFilename(resultBaseName);
+                              setResultBaseName(cleaned || resultDefaultBase);
+                              setIsEditingResultName(false);
+                            }}
+                            title="Save filename"
+                            className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            onClick={() => setIsEditingResultName(true)}
+                            title="Click to rename before downloading"
+                            className="text-xs font-semibold text-gray-700 dark:text-gray-200 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                          >
+                            {finalDownloadFilename}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingResultName(true)}
+                            title="Rename download file"
+                            className="p-1 text-gray-400 hover:text-blue-500 flex-shrink-0 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <a
+                      href={resultUrl}
+                      download={finalDownloadFilename}
+                      className="w-full py-2.5 font-bold rounded-lg transition-all bg-green-600 hover:bg-green-700 text-white shadow-md flex justify-center items-center gap-2 text-sm"
+                    >
+                      <Download className="w-4 h-4" /> Download {resultIsZip ? 'ZIP' : 'File'}
+                    </a>
+                  </div>
                 )}
               </div>
             ) : (
