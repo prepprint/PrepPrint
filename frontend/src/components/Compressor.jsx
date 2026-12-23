@@ -6,7 +6,7 @@ import {
   UploadCloud, Image as ImageIcon, FileText, Download,
   Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles,
   Pencil, Check, Layers, ZoomIn, ZoomOut, Crop, RotateCcw,
-  ChevronLeft, ChevronRight
+  ChevronLeft, ChevronRight, SlidersHorizontal
 } from 'lucide-react';
 
 const EXAM_PRESETS = [
@@ -30,6 +30,38 @@ const CROP_PRESETS = [
   { label: 'Signature (3:1)', ratio: 3 / 1 },
   { label: 'Square (1:1)', ratio: 1 }
 ];
+
+const ENHANCE_PRESETS = [
+  { label: 'Original', settings: { brightness: 100, contrast: 100, saturate: 100, grayscale: 0 } },
+  { label: 'Doc Clear', settings: { brightness: 112, contrast: 138, saturate: 95, grayscale: 0 } },
+  { label: 'Crisp B&W', settings: { brightness: 118, contrast: 175, saturate: 0, grayscale: 100 } },
+  { label: 'Color Boost', settings: { brightness: 105, contrast: 122, saturate: 135, grayscale: 0 } }
+];
+
+const buildEnhanceFilter = (s) =>
+  `brightness(${s.brightness}%) contrast(${s.contrast}%) saturate(${s.saturate}%) grayscale(${s.grayscale}%)`;
+
+const parsePageRangeString = (str, totalPages) => {
+  const result = new Set();
+  (str || '').split(',').forEach((part) => {
+    const trimmed = part.trim();
+    if (!trimmed) return;
+    if (trimmed.includes('-')) {
+      const [aStr, bStr] = trimmed.split('-');
+      const a = parseInt(aStr, 10);
+      const b = parseInt(bStr, 10);
+      if (!Number.isNaN(a) && !Number.isNaN(b)) {
+        const start = Math.max(1, Math.min(a, b));
+        const end = Math.min(totalPages, Math.max(a, b));
+        for (let p = start; p <= end; p++) result.add(p);
+      }
+    } else {
+      const p = parseInt(trimmed, 10);
+      if (!Number.isNaN(p) && p >= 1 && p <= totalPages) result.add(p);
+    }
+  });
+  return Array.from(result).sort((x, y) => x - y);
+};
 
 const stripExt = (name) => (name || '').replace(/\.[^/.]+$/, '');
 
@@ -293,6 +325,19 @@ export default function Compressor() {
   const cropStageRef = useRef(null);
   const cropDragRef = useRef(null);
 
+  // Document Enhancer Modal State (images only, 100% browser-side)
+  const [enhanceModalItem, setEnhanceModalItem] = useState(null);
+  const [enhanceSourceUrl, setEnhanceSourceUrl] = useState(null);
+  const [enhanceSettings, setEnhanceSettings] = useState(ENHANCE_PRESETS[0].settings);
+  const [isApplyingEnhance, setIsApplyingEnhance] = useState(false);
+
+  // PDF Page Picker Modal State (select specific pages or all pages)
+  const [pageModalItem, setPageModalItem] = useState(null);
+  const [pageThumbs, setPageThumbs] = useState([]);
+  const [pageThumbsLoading, setPageThumbsLoading] = useState(false);
+  const [pageDraftSelection, setPageDraftSelection] = useState([]);
+  const [pageRangeInput, setPageRangeInput] = useState('');
+
   const filesRef = useRef(files);
   filesRef.current = files;
   const resultsRef = useRef(resultItems);
@@ -330,11 +375,13 @@ export default function Compressor() {
       if (e.key === 'Escape') {
         if (zoomTarget) setZoomTarget(null);
         else if (cropModalItem && !isApplyingCrop) closeCropModal();
+        else if (enhanceModalItem && !isApplyingEnhance) closeEnhanceModal();
+        else if (pageModalItem) closePageModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zoomTarget, cropModalItem, isApplyingCrop]);
+  }, [zoomTarget, cropModalItem, isApplyingCrop, enhanceModalItem, isApplyingEnhance, pageModalItem]);
 
   // Render high-res preview inside Zoom Lightbox (for both images & PDFs)
   useEffect(() => {
@@ -606,6 +653,173 @@ export default function Compressor() {
     closeCropModal();
   };
 
+  // Document Enhancer Modal Handlers
+  const openEnhanceModal = (item) => {
+    if (item.isPdf) return;
+    const url = URL.createObjectURL(item.file);
+    setEnhanceSourceUrl(url);
+    setEnhanceModalItem(item);
+    setEnhanceSettings(ENHANCE_PRESETS[0].settings);
+  };
+
+  const closeEnhanceModal = () => {
+    if (enhanceSourceUrl) URL.revokeObjectURL(enhanceSourceUrl);
+    setEnhanceSourceUrl(null);
+    setEnhanceModalItem(null);
+  };
+
+  const applyEnhance = async () => {
+    if (!enhanceModalItem || !enhanceSourceUrl) return;
+    setIsApplyingEnhance(true);
+    try {
+      const img = await loadImageElement(enhanceSourceUrl);
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      const isPng =
+        enhanceModalItem.file.type === 'image/png' ||
+        enhanceModalItem.file.name.toLowerCase().endsWith('.png');
+      if (!isPng) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.filter = buildEnhanceFilter(enhanceSettings);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      ctx.filter = 'none';
+
+      const mimeType = isPng ? 'image/png' : 'image/jpeg';
+      const enhancedBlob = await canvasToBlob(canvas, mimeType, 0.95);
+      clearCanvas(canvas);
+
+      const enhancedFile = new File([enhancedBlob], enhanceModalItem.file.name, { type: mimeType });
+      const newPreviewUrl = URL.createObjectURL(enhancedFile);
+
+      setFiles((prev) =>
+        prev.map((f) => {
+          if (f.id !== enhanceModalItem.id) return f;
+          if (f.previewUrl && !f.isDataUrl) URL.revokeObjectURL(f.previewUrl);
+          return {
+            ...f,
+            originalFile: f.originalFile || f.file,
+            file: enhancedFile,
+            previewUrl: newPreviewUrl,
+            isDataUrl: false,
+            isEnhanced: true
+          };
+        })
+      );
+      clearResults();
+      closeEnhanceModal();
+    } catch (err) {
+      console.error('Enhance failed:', err);
+      setError('Could not enhance image. Please try again.');
+    } finally {
+      setIsApplyingEnhance(false);
+    }
+  };
+
+  const resetEnhanceForItem = () => {
+    if (!enhanceModalItem?.originalFile) {
+      setEnhanceSettings(ENHANCE_PRESETS[0].settings);
+      return;
+    }
+    const orig = enhanceModalItem.originalFile;
+    const restoredUrl = URL.createObjectURL(orig);
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (f.id !== enhanceModalItem.id) return f;
+        if (f.previewUrl && !f.isDataUrl) URL.revokeObjectURL(f.previewUrl);
+        return {
+          ...f,
+          file: orig,
+          previewUrl: restoredUrl,
+          isDataUrl: false,
+          isCropped: false,
+          isEnhanced: false
+        };
+      })
+    );
+    clearResults();
+    closeEnhanceModal();
+  };
+
+  // PDF Page Picker Modal Handlers
+  const openPageModal = async (item) => {
+    if (!item.isPdf || !window.pdfjsLib) return;
+    setPageModalItem(item);
+    setPageThumbs([]);
+    setPageThumbsLoading(true);
+    setPageRangeInput('');
+
+    try {
+      const buffer = await item.file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
+      const total = pdf.numPages;
+      const initialSel =
+        item.selectedPages && item.selectedPages.length > 0
+          ? item.selectedPages.filter((p) => p >= 1 && p <= total)
+          : Array.from({ length: total }, (_, idx) => idx + 1);
+      setPageDraftSelection(initialSel);
+
+      const thumbs = [];
+      for (let p = 1; p <= total; p++) {
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 0.32 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        clearCanvas(canvas);
+        thumbs.push({ pageNum: p, src: dataUrl });
+        if (p % 4 === 0 || p === total) {
+          setPageThumbs([...thumbs]);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load PDF pages:', err);
+      setError('Could not load PDF pages for selection.');
+    } finally {
+      setPageThumbsLoading(false);
+    }
+  };
+
+  const closePageModal = () => {
+    setPageModalItem(null);
+    setPageThumbs([]);
+    setPageDraftSelection([]);
+    setPageRangeInput('');
+  };
+
+  const toggleDraftPage = (pageNum) => {
+    setPageDraftSelection((prev) =>
+      prev.includes(pageNum)
+        ? prev.filter((p) => p !== pageNum)
+        : [...prev, pageNum].sort((a, b) => a - b)
+    );
+  };
+
+  const applyPageSelection = () => {
+    if (!pageModalItem) return;
+    const total = pageModalItem.pageCount || pageThumbs.length;
+    const cleaned = pageDraftSelection.filter((p) => p >= 1 && p <= total);
+    if (cleaned.length === 0) return;
+    const isAll = cleaned.length === total;
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.id === pageModalItem.id
+          ? { ...f, pageCount: total, selectedPages: isAll ? null : cleaned }
+          : f
+      )
+    );
+    clearResults();
+    closePageModal();
+  };
+
   const generatePdfThumbnail = useCallback(async (file, id) => {
     if (!window.pdfjsLib || pendingPdfThumbsRef.current.has(id)) return;
     pendingPdfThumbsRef.current.add(id);
@@ -625,7 +839,7 @@ export default function Compressor() {
       clearCanvas(canvas);
       setFiles((prev) =>
         prev.map((item) =>
-          item.id === id ? { ...item, previewUrl: dataUrl, isDataUrl: true } : item
+          item.id === id ? { ...item, previewUrl: dataUrl, isDataUrl: true, pageCount: pdf.numPages } : item
         )
       );
     } catch (err) {
@@ -667,6 +881,9 @@ export default function Compressor() {
         file,
         originalFile: null,
         isCropped: false,
+        isEnhanced: false,
+        pageCount: null,
+        selectedPages: null,
         customName: '',
         customKb: '',
         isPdf,
@@ -795,9 +1012,14 @@ export default function Compressor() {
     const arrayBuffer = await item.file.arrayBuffer();
     const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     const pages = [];
+    const pageList =
+      item.selectedPages && item.selectedPages.length > 0
+        ? item.selectedPages.filter((p) => p >= 1 && p <= pdf.numPages)
+        : Array.from({ length: pdf.numPages }, (_, idx) => idx + 1);
 
-    for (let p = 1; p <= pdf.numPages; p++) {
-      onStep(`Reading ${item.file.name} (Page ${p}/${pdf.numPages})...`);
+    for (let idx = 0; idx < pageList.length; idx++) {
+      const p = pageList[idx];
+      onStep(`Reading ${item.file.name} (Page ${p} · ${idx + 1}/${pageList.length})...`);
       const page = await pdf.getPage(p);
       const baseViewport = page.getViewport({ scale: 1.0 });
       const renderViewport = page.getViewport({ scale: 1.5 });
@@ -1238,6 +1460,11 @@ export default function Compressor() {
                                   Cropped
                                 </span>
                               )}
+                              {item.isEnhanced && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 flex-shrink-0">
+                                  Enhanced
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-gray-400">
                               {formatBytes(item.file.size)}
@@ -1250,20 +1477,44 @@ export default function Compressor() {
                         onClick={(e) => e.stopPropagation()}
                         className="flex items-center gap-1 flex-shrink-0"
                       >
+                        {item.isPdf && item.pageCount > 1 && !isEditingThis && (
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => openPageModal(item)}
+                            title="Select specific PDF pages to extract & compress"
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors flex items-center gap-1 ${
+                              item.selectedPages
+                                ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 border-blue-300 dark:border-blue-700'
+                                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-400'
+                            }`}
+                          >
+                            <Layers className="w-3 h-3" />
+                            {item.selectedPages
+                              ? `${item.selectedPages.length}/${item.pageCount}p`
+                              : `${item.pageCount}p`}
+                          </button>
+                        )}
                         {!(canMergeToPdf && mergeToSinglePdf) && !isEditingThis && (
                           <div
-                            title="Custom target size for this file (leave blank to use default)"
-                            className="flex items-center bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-md overflow-hidden focus-within:border-blue-500"
+                            title="Type custom target size in KB (leave blank to use default)"
+                            className="flex items-center bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-md overflow-hidden focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500/30"
                           >
                             <input
-                              type="number"
-                              min="10"
-                              max="20000"
+                              type="text"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
                               value={item.customKb}
                               disabled={isProcessing}
-                              onChange={(e) => updateFileTargetKb(item.id, e.target.value)}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) =>
+                                updateFileTargetKb(
+                                  item.id,
+                                  e.target.value.replace(/\D/g, '').slice(0, 5)
+                                )
+                              }
                               placeholder={String(targetKb)}
-                              className="w-12 px-1.5 py-0.5 text-[11px] font-bold text-center bg-transparent text-gray-800 dark:text-gray-100 outline-none"
+                              className="w-14 px-1.5 py-0.5 text-[11px] font-bold text-center bg-transparent text-gray-800 dark:text-gray-100 outline-none"
                             />
                             <span className="px-1.5 py-0.5 text-[10px] font-bold text-gray-400 bg-gray-100 dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 select-none">
                               KB
@@ -1271,15 +1522,26 @@ export default function Compressor() {
                           </div>
                         )}
                         {!item.isPdf && !isEditingThis && (
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            onClick={() => openCropModal(item)}
-                            title="Crop image"
-                            className="p-1 text-gray-400 hover:text-emerald-500 transition-colors"
-                          >
-                            <Crop className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={isProcessing}
+                              onClick={() => openEnhanceModal(item)}
+                              title="Enhance document (Doc Clear / B&W / Color Boost)"
+                              className="p-1 text-gray-400 hover:text-purple-500 transition-colors"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isProcessing}
+                              onClick={() => openCropModal(item)}
+                              title="Crop image"
+                              className="p-1 text-gray-400 hover:text-emerald-500 transition-colors"
+                            >
+                              <Crop className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                         {!isEditingThis && (
                           <button
@@ -1903,6 +2165,317 @@ export default function Compressor() {
                 >
                   {isApplyingCrop ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                   Apply Crop
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DOCUMENT ENHANCER MODAL (100% Browser-Side, Zero Server Load) */}
+      {enhanceModalItem && enhanceSourceUrl && (
+        <div
+          onClick={() => !isApplyingEnhance && closeEnhanceModal()}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[92vh] bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-4 h-4 text-purple-500" />
+                  Enhance Document
+                </p>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                  {enhanceModalItem.file.name}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isApplyingEnhance}
+                  onClick={resetEnhanceForItem}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset
+                </button>
+                <button
+                  type="button"
+                  disabled={isApplyingEnhance}
+                  onClick={closeEnhanceModal}
+                  className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 1-Tap Document Presets */}
+            <div className="px-4 py-2.5 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mr-1">
+                Preset:
+              </span>
+              {ENHANCE_PRESETS.map((preset) => {
+                const isActive =
+                  enhanceSettings.brightness === preset.settings.brightness &&
+                  enhanceSettings.contrast === preset.settings.contrast &&
+                  enhanceSettings.saturate === preset.settings.saturate &&
+                  enhanceSettings.grayscale === preset.settings.grayscale;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setEnhanceSettings({ ...preset.settings })}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-all ${
+                      isActive
+                        ? 'bg-purple-600 text-white border-purple-600'
+                        : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-purple-400'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Preview */}
+            <div className="flex-1 overflow-auto bg-gray-950 flex items-center justify-center p-4 min-h-[240px]">
+              <img
+                src={enhanceSourceUrl}
+                alt="Enhanced document preview"
+                style={{ filter: buildEnhanceFilter(enhanceSettings) }}
+                className="max-h-[45vh] max-w-full object-contain rounded shadow-lg bg-white transition-[filter] duration-100"
+              />
+            </div>
+
+            {/* Fine-Tune Sliders */}
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Brightness</span>
+                  <span>{enhanceSettings.brightness}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="60"
+                  max="160"
+                  value={enhanceSettings.brightness}
+                  onChange={(e) =>
+                    setEnhanceSettings((prev) => ({ ...prev, brightness: Number(e.target.value) }))
+                  }
+                  className="w-full accent-purple-600 cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Contrast</span>
+                  <span>{enhanceSettings.contrast}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="60"
+                  max="220"
+                  value={enhanceSettings.contrast}
+                  onChange={(e) =>
+                    setEnhanceSettings((prev) => ({ ...prev, contrast: Number(e.target.value) }))
+                  }
+                  className="w-full accent-purple-600 cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Saturation</span>
+                  <span>{enhanceSettings.saturate}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="180"
+                  value={enhanceSettings.saturate}
+                  onChange={(e) =>
+                    setEnhanceSettings((prev) => ({
+                      ...prev,
+                      saturate: Number(e.target.value),
+                      grayscale: Number(e.target.value) === 0 ? 100 : 0
+                    }))
+                  }
+                  className="w-full accent-purple-600 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isApplyingEnhance}
+                onClick={closeEnhanceModal}
+                className="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingEnhance}
+                onClick={applyEnhance}
+                className="px-4 py-2 text-xs font-bold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isApplyingEnhance ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                Apply Enhance
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PDF PAGE PICKER / EXTRACTOR MODAL */}
+      {pageModalItem && (
+        <div
+          onClick={closePageModal}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-blue-500" />
+                  Select PDF Pages to Compress
+                </p>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                  {pageModalItem.file.name} · Leave all selected to compress the full PDF
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closePageModal}
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Quick Range & Select All Bar */}
+            <div className="px-4 py-2.5 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                <input
+                  type="text"
+                  value={pageRangeInput}
+                  onChange={(e) => setPageRangeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && pageRangeInput.trim()) {
+                      const total = pageModalItem.pageCount || pageThumbs.length;
+                      const parsed = parsePageRangeString(pageRangeInput, total);
+                      if (parsed.length > 0) setPageDraftSelection(parsed);
+                    }
+                  }}
+                  placeholder="Quick range: e.g. 1, 3, 5-8"
+                  className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-gray-800 dark:text-gray-100 outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const total = pageModalItem.pageCount || pageThumbs.length;
+                    const parsed = parsePageRangeString(pageRangeInput, total);
+                    if (parsed.length > 0) setPageDraftSelection(parsed);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  Select
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const total = pageModalItem.pageCount || pageThumbs.length;
+                    setPageDraftSelection(Array.from({ length: total }, (_, idx) => idx + 1));
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPageDraftSelection([])}
+                  className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            {/* Thumbnail Grid */}
+            <div className="flex-1 overflow-y-auto p-4 bg-gray-100 dark:bg-gray-950/60">
+              {pageThumbs.length === 0 && pageThumbsLoading ? (
+                <div className="flex flex-col items-center justify-center py-12 text-gray-500">
+                  <Loader2 className="w-7 h-7 animate-spin text-blue-500 mb-2" />
+                  <p className="text-xs font-semibold">Loading PDF pages...</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                  {pageThumbs.map((thumb) => {
+                    const isSelected = pageDraftSelection.includes(thumb.pageNum);
+                    return (
+                      <button
+                        key={thumb.pageNum}
+                        type="button"
+                        onClick={() => toggleDraftPage(thumb.pageNum)}
+                        className={`relative rounded-xl overflow-hidden border-2 transition-all bg-white dark:bg-gray-900 text-left ${
+                          isSelected
+                            ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
+                            : 'border-gray-200 dark:border-gray-800 opacity-55 hover:opacity-90'
+                        }`}
+                      >
+                        <img
+                          src={thumb.src}
+                          alt={`Page ${thumb.pageNum}`}
+                          className="w-full h-36 object-contain bg-white p-1"
+                        />
+                        <div className="px-2 py-1 text-[11px] font-bold flex items-center justify-between bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800">
+                          <span className="text-gray-700 dark:text-gray-200">
+                            Page {thumb.pageNum}
+                          </span>
+                          {isSelected && (
+                            <span className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                              <Check className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-3">
+              <span className="text-xs font-bold text-gray-600 dark:text-gray-300">
+                {pageDraftSelection.length} of {pageModalItem.pageCount || pageThumbs.length} pages selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closePageModal}
+                  className="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pageDraftSelection.length === 0}
+                  onClick={applyPageSelection}
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Apply Pages
                 </button>
               </div>
             </div>
