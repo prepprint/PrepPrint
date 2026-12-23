@@ -4,7 +4,9 @@ import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   UploadCloud, Image as ImageIcon, FileText, Download,
-  Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles, Pencil, Check, Layers
+  Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles,
+  Pencil, Check, Layers, ZoomIn, ZoomOut, Crop, RotateCcw,
+  ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 const EXAM_PRESETS = [
@@ -20,6 +22,13 @@ const OUTPUT_FORMATS = [
   { value: 'jpg', label: 'JPG (.jpg)' },
   { value: 'jpeg', label: 'JPEG (.jpeg)' },
   { value: 'png', label: 'PNG (.png)' }
+];
+
+const CROP_PRESETS = [
+  { label: 'Free', ratio: null },
+  { label: 'Photo (3.5×4.5)', ratio: 35 / 45 },
+  { label: 'Signature (3:1)', ratio: 3 / 1 },
+  { label: 'Square (1:1)', ratio: 1 }
 ];
 
 const stripExt = (name) => (name || '').replace(/\.[^/.]+$/, '');
@@ -179,6 +188,20 @@ const buildPdfFromCanvases = async (renderedPages, targetBytes, label, onProgres
   return new Blob([pdfBytes], { type: 'application/pdf' });
 };
 
+const buildCenteredCropRect = (ratio, imgW, imgH) => {
+  if (!ratio || !imgW || !imgH) return { x: 8, y: 8, w: 84, h: 84 };
+  const k = ratio * (imgH / imgW);
+  let w, h;
+  if (k <= 1) {
+    h = 84;
+    w = h * k;
+  } else {
+    w = 84;
+    h = w / k;
+  }
+  return { x: (100 - w) / 2, y: (100 - h) / 2, w, h };
+};
+
 export default function Compressor() {
   const [files, setFiles] = useState([]);
   const [selectedFileId, setSelectedFileId] = useState(null);
@@ -198,6 +221,24 @@ export default function Compressor() {
   const [editingResultId, setEditingResultId] = useState(null);
   const [editingResultValue, setEditingResultValue] = useState('');
   const [error, setError] = useState('');
+
+  // Zoom Lightbox State
+  const [zoomTarget, setZoomTarget] = useState(null);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [zoomImgSrc, setZoomImgSrc] = useState(null);
+  const [zoomLoading, setZoomLoading] = useState(false);
+  const [zoomPage, setZoomPage] = useState(1);
+  const [zoomTotalPages, setZoomTotalPages] = useState(1);
+
+  // Image Crop Modal State
+  const [cropModalItem, setCropModalItem] = useState(null);
+  const [cropSourceUrl, setCropSourceUrl] = useState(null);
+  const [cropImgDims, setCropImgDims] = useState({ w: 1, h: 1 });
+  const [cropAspect, setCropAspect] = useState(null);
+  const [cropRect, setCropRect] = useState({ x: 8, y: 8, w: 84, h: 84 });
+  const [isApplyingCrop, setIsApplyingCrop] = useState(false);
+  const cropStageRef = useRef(null);
+  const cropDragRef = useRef(null);
 
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -229,6 +270,288 @@ export default function Compressor() {
       });
     };
   }, []);
+
+  // Close modals with Escape key
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (zoomTarget) setZoomTarget(null);
+        else if (cropModalItem && !isApplyingCrop) closeCropModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomTarget, cropModalItem, isApplyingCrop]);
+
+  // Render high-res preview inside Zoom Lightbox (for both images & PDFs)
+  useEffect(() => {
+    if (!zoomTarget) {
+      setZoomImgSrc(null);
+      setZoomLoading(false);
+      setZoomTotalPages(1);
+      return;
+    }
+
+    if (!zoomTarget.pdfSource) {
+      setZoomImgSrc(zoomTarget.src);
+      setZoomLoading(false);
+      setZoomTotalPages(1);
+      return;
+    }
+
+    let cancelled = false;
+    const renderPdfPageForZoom = async () => {
+      if (!window.pdfjsLib) return;
+      setZoomLoading(true);
+      try {
+        const buffer = await zoomTarget.pdfSource.arrayBuffer();
+        const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
+        if (cancelled) return;
+        setZoomTotalPages(pdf.numPages);
+        const safePage = Math.max(1, Math.min(zoomPage, pdf.numPages));
+        const page = await pdf.getPage(safePage);
+        const viewport = page.getViewport({ scale: 1.8 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        clearCanvas(canvas);
+        if (!cancelled) setZoomImgSrc(dataUrl);
+      } catch (err) {
+        console.error('Zoom PDF render failed:', err);
+      } finally {
+        if (!cancelled) setZoomLoading(false);
+      }
+    };
+
+    renderPdfPageForZoom();
+    return () => {
+      cancelled = true;
+    };
+  }, [zoomTarget, zoomPage]);
+
+  const openZoomModal = ({ title, subtitle, src, pdfSource = null }) => {
+    setZoomLevel(1);
+    setZoomPage(1);
+    setZoomTotalPages(1);
+    setZoomTarget({ title, subtitle, src, pdfSource });
+  };
+
+  const openCropModal = (item) => {
+    if (item.isPdf) return;
+    const baseFile = item.originalFile || item.file;
+    const url = URL.createObjectURL(baseFile);
+    setCropSourceUrl(url);
+    setCropModalItem(item);
+    setCropAspect(null);
+    setCropRect({ x: 8, y: 8, w: 84, h: 84 });
+  };
+
+  const closeCropModal = () => {
+    if (cropSourceUrl) URL.revokeObjectURL(cropSourceUrl);
+    setCropSourceUrl(null);
+    setCropModalItem(null);
+    cropDragRef.current = null;
+  };
+
+  const handleCropPointerDown = (e, mode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!cropStageRef.current) return;
+    const rect = cropStageRef.current.getBoundingClientRect();
+    cropDragRef.current = {
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      stageW: rect.width,
+      stageH: rect.height,
+      startRect: { ...cropRect }
+    };
+
+    const onMove = (moveEvent) => {
+      const drag = cropDragRef.current;
+      if (!drag) return;
+      const dxPct = ((moveEvent.clientX - drag.startX) / drag.stageW) * 100;
+      const dyPct = ((moveEvent.clientY - drag.startY) / drag.stageH) * 100;
+      const s = drag.startRect;
+      const minSize = 8;
+
+      if (drag.mode === 'move') {
+        const nextX = Math.max(0, Math.min(100 - s.w, s.x + dxPct));
+        const nextY = Math.max(0, Math.min(100 - s.h, s.y + dyPct));
+        setCropRect({ x: nextX, y: nextY, w: s.w, h: s.h });
+        return;
+      }
+
+      const k = cropAspect ? cropAspect * (cropImgDims.h / cropImgDims.w) : null;
+      let { x, y, w, h } = s;
+
+      if (!k) {
+        if (drag.mode.includes('e')) {
+          w = Math.max(minSize, Math.min(100 - s.x, s.w + dxPct));
+        }
+        if (drag.mode.includes('s')) {
+          h = Math.max(minSize, Math.min(100 - s.y, s.h + dyPct));
+        }
+        if (drag.mode.includes('w')) {
+          const maxLeft = s.x + s.w - minSize;
+          x = Math.max(0, Math.min(maxLeft, s.x + dxPct));
+          w = s.x + s.w - x;
+        }
+        if (drag.mode.includes('n')) {
+          const maxTop = s.y + s.h - minSize;
+          y = Math.max(0, Math.min(maxTop, s.y + dyPct));
+          h = s.y + s.h - y;
+        }
+        setCropRect({ x, y, w, h });
+      } else {
+        // Aspect-locked resize from each corner
+        if (drag.mode === 'se') {
+          let newW = Math.max(minSize, Math.min(100 - s.x, s.w + dxPct));
+          let newH = newW / k;
+          if (s.y + newH > 100) {
+            newH = 100 - s.y;
+            newW = newH * k;
+          }
+          if (newH < minSize) {
+            newH = minSize;
+            newW = newH * k;
+          }
+          setCropRect({ x: s.x, y: s.y, w: newW, h: newH });
+        } else if (drag.mode === 'sw') {
+          const right = s.x + s.w;
+          let newW = Math.max(minSize, Math.min(right, s.w - dxPct));
+          let newH = newW / k;
+          if (s.y + newH > 100) {
+            newH = 100 - s.y;
+            newW = newH * k;
+          }
+          if (newH < minSize) {
+            newH = minSize;
+            newW = newH * k;
+          }
+          setCropRect({ x: right - newW, y: s.y, w: newW, h: newH });
+        } else if (drag.mode === 'ne') {
+          const bottom = s.y + s.h;
+          let newW = Math.max(minSize, Math.min(100 - s.x, s.w + dxPct));
+          let newH = newW / k;
+          if (bottom - newH < 0) {
+            newH = bottom;
+            newW = newH * k;
+          }
+          if (newH < minSize) {
+            newH = minSize;
+            newW = newH * k;
+          }
+          setCropRect({ x: s.x, y: bottom - newH, w: newW, h: newH });
+        } else if (drag.mode === 'nw') {
+          const right = s.x + s.w;
+          const bottom = s.y + s.h;
+          let newW = Math.max(minSize, Math.min(right, s.w - dxPct));
+          let newH = newW / k;
+          if (bottom - newH < 0) {
+            newH = bottom;
+            newW = newH * k;
+          }
+          if (newH < minSize) {
+            newH = minSize;
+            newW = newH * k;
+          }
+          setCropRect({ x: right - newW, y: bottom - newH, w: newW, h: newH });
+        }
+      }
+    };
+
+    const onUp = () => {
+      cropDragRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const applyCrop = async () => {
+    if (!cropModalItem || !cropSourceUrl) return;
+    setIsApplyingCrop(true);
+    try {
+      const img = await loadImageElement(cropSourceUrl);
+      const sx = Math.max(0, Math.round((cropRect.x / 100) * img.width));
+      const sy = Math.max(0, Math.round((cropRect.y / 100) * img.height));
+      const sw = Math.max(1, Math.min(img.width - sx, Math.round((cropRect.w / 100) * img.width)));
+      const sh = Math.max(1, Math.min(img.height - sy, Math.round((cropRect.h / 100) * img.height)));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = sw;
+      canvas.height = sh;
+      const ctx = canvas.getContext('2d');
+      const isPng = cropModalItem.file.type === 'image/png' || cropModalItem.file.name.toLowerCase().endsWith('.png');
+      if (!isPng) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, sw, sh);
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      const mimeType = isPng ? 'image/png' : 'image/jpeg';
+      const croppedBlob = await canvasToBlob(canvas, mimeType, 0.95);
+      clearCanvas(canvas);
+
+      const croppedFile = new File([croppedBlob], cropModalItem.file.name, { type: mimeType });
+      const newPreviewUrl = URL.createObjectURL(croppedFile);
+
+      setFiles((prev) =>
+        prev.map((f) => {
+          if (f.id !== cropModalItem.id) return f;
+          if (f.previewUrl && !f.isDataUrl) URL.revokeObjectURL(f.previewUrl);
+          return {
+            ...f,
+            originalFile: f.originalFile || f.file,
+            file: croppedFile,
+            previewUrl: newPreviewUrl,
+            isDataUrl: false,
+            isCropped: true
+          };
+        })
+      );
+      clearResults();
+      closeCropModal();
+    } catch (err) {
+      console.error('Crop failed:', err);
+      setError('Could not crop image. Please try again.');
+    } finally {
+      setIsApplyingCrop(false);
+    }
+  };
+
+  const resetCropForItem = () => {
+    if (!cropModalItem?.originalFile) {
+      setCropAspect(null);
+      setCropRect({ x: 0, y: 0, w: 100, h: 100 });
+      return;
+    }
+    const orig = cropModalItem.originalFile;
+    const restoredUrl = URL.createObjectURL(orig);
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (f.id !== cropModalItem.id) return f;
+        if (f.previewUrl && !f.isDataUrl) URL.revokeObjectURL(f.previewUrl);
+        return {
+          ...f,
+          file: orig,
+          previewUrl: restoredUrl,
+          isDataUrl: false,
+          isCropped: false
+        };
+      })
+    );
+    clearResults();
+    closeCropModal();
+  };
 
   const generatePdfThumbnail = useCallback(async (file, id) => {
     if (!window.pdfjsLib || pendingPdfThumbsRef.current.has(id)) return;
@@ -289,6 +612,8 @@ export default function Compressor() {
       return {
         id,
         file,
+        originalFile: null,
+        isCropped: false,
         customName: '',
         customKb: '',
         isPdf,
@@ -598,6 +923,28 @@ export default function Compressor() {
   const activeFile = files.find((f) => f.id === selectedFileId) || files[0] || null;
   const singleResult = resultItems.length === 1 ? resultItems[0] : null;
 
+  const triggerPreviewBoxZoom = () => {
+    if (singleResult) {
+      const name = `${sanitizeFilename(singleResult.baseName) || singleResult.defaultBase}.${singleResult.ext}`;
+      openZoomModal({
+        title: name,
+        subtitle: `Compressed · ${formatBytes(singleResult.blob.size)}`,
+        src: singleResult.isImage ? singleResult.url : singleResult.thumbUrl,
+        pdfSource: singleResult.isImage ? null : singleResult.blob
+      });
+    } else if (activeFile) {
+      const name = activeFile.customName
+        ? `${activeFile.customName}.${resolveFormatForFile(activeFile.file)}`
+        : activeFile.file.name;
+      openZoomModal({
+        title: name,
+        subtitle: `Original · ${formatBytes(activeFile.file.size)}`,
+        src: activeFile.previewUrl,
+        pdfSource: activeFile.isPdf ? activeFile.file : null
+      });
+    }
+  };
+
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4 pb-12">
       <div className="text-center mb-8">
@@ -606,7 +953,7 @@ export default function Compressor() {
           Compressor &amp; Format Converter
         </h2>
         <p className="text-gray-500 dark:text-gray-400 mt-2 text-sm sm:text-base">
-          Shrink &amp; convert between PDF, JPG, JPEG, and PNG instantly in your browser—zero server wait, 100% private.
+          Shrink, crop &amp; convert between PDF, JPG, JPEG, and PNG instantly in your browser—zero server wait, 100% private.
         </p>
       </div>
 
@@ -833,6 +1180,11 @@ export default function Compressor() {
                                   Renamed
                                 </span>
                               )}
+                              {item.isCropped && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex-shrink-0">
+                                  Cropped
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-gray-400">
                               {formatBytes(item.file.size)}
@@ -843,7 +1195,7 @@ export default function Compressor() {
 
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="flex items-center gap-1.5 flex-shrink-0"
+                        className="flex items-center gap-1 flex-shrink-0"
                       >
                         {!(canMergeToPdf && mergeToSinglePdf) && !isEditingThis && (
                           <div
@@ -864,6 +1216,17 @@ export default function Compressor() {
                               KB
                             </span>
                           </div>
+                        )}
+                        {!item.isPdf && !isEditingThis && (
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => openCropModal(item)}
+                            title="Crop image"
+                            className="p-1 text-gray-400 hover:text-emerald-500 transition-colors"
+                          >
+                            <Crop className="w-3.5 h-3.5" />
+                          </button>
                         )}
                         {!isEditingThis && (
                           <button
@@ -949,8 +1312,12 @@ export default function Compressor() {
               <div className="w-full flex flex-col items-center space-y-4">
                 {/* Preview box when idle or single output */}
                 {resultItems.length <= 1 && (
-                  <div className="w-full space-y-1.5">
-                    <div className="relative rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 flex flex-col items-center justify-center min-h-[168px] w-full p-3 text-center">
+                  <div className="w-full space-y-2">
+                    <div
+                      onClick={triggerPreviewBoxZoom}
+                      title="Click to zoom & inspect"
+                      className="group relative rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 flex flex-col items-center justify-center min-h-[176px] w-full p-3 text-center cursor-zoom-in hover:border-blue-500 transition-colors"
+                    >
                       {singleResult?.isImage ? (
                         <img src={singleResult.url} alt="Compressed Output" className="max-h-48 object-contain" />
                       ) : singleResult ? (
@@ -970,6 +1337,32 @@ export default function Compressor() {
                       ) : (
                         <FileText className="w-16 h-16 text-blue-400 opacity-75" />
                       )}
+
+                      {/* Quick Zoom & Crop action pills */}
+                      <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
+                        {!singleResult && activeFile && !activeFile.isPdf && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCropModal(activeFile);
+                            }}
+                            className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+                          >
+                            <Crop className="w-3 h-3" /> Crop
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerPreviewBoxZoom();
+                          }}
+                          className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-blue-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+                        >
+                          <ZoomIn className="w-3 h-3" /> Zoom
+                        </button>
+                      </div>
                     </div>
 
                     {!singleResult && activeFile && (
@@ -1070,7 +1463,7 @@ export default function Compressor() {
                   </div>
                 )}
 
-                {/* Multi-Output List: Individual Download for EVERY file + Download All ZIP */}
+                {/* Multi-Output List: Zoom + Rename + Individual Download for EVERY file + Download All ZIP */}
                 {resultItems.length > 1 && (
                   <div className="w-full space-y-3">
                     <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
@@ -1114,7 +1507,18 @@ export default function Compressor() {
                               </div>
                             ) : (
                               <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <div
+                                  onClick={() =>
+                                    openZoomModal({
+                                      title: downloadName,
+                                      subtitle: `Compressed · ${formatBytes(res.blob.size)}`,
+                                      src: rowThumb,
+                                      pdfSource: res.isImage ? null : res.blob
+                                    })
+                                  }
+                                  title="Click to zoom & inspect"
+                                  className="flex items-center gap-2 min-w-0 flex-1 cursor-zoom-in"
+                                >
                                   {rowThumb ? (
                                     <img
                                       src={rowThumb}
@@ -1125,11 +1529,7 @@ export default function Compressor() {
                                     <FileText className="w-5 h-5 text-blue-500 flex-shrink-0" />
                                   )}
                                   <div className="min-w-0 flex-1">
-                                    <p
-                                      onClick={() => startRenamingResult(res)}
-                                      title="Click to rename"
-                                      className="text-xs font-bold text-gray-800 dark:text-gray-200 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400"
-                                    >
+                                    <p className="text-xs font-bold text-gray-800 dark:text-gray-200 truncate">
                                       {downloadName}
                                     </p>
                                     <p className="text-[11px] font-semibold text-green-600 dark:text-green-400">
@@ -1138,6 +1538,21 @@ export default function Compressor() {
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1 flex-shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openZoomModal({
+                                        title: downloadName,
+                                        subtitle: `Compressed · ${formatBytes(res.blob.size)}`,
+                                        src: rowThumb,
+                                        pdfSource: res.isImage ? null : res.blob
+                                      })
+                                    }
+                                    title="Zoom & inspect"
+                                    className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+                                  >
+                                    <ZoomIn className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => startRenamingResult(res)}
@@ -1187,6 +1602,255 @@ export default function Compressor() {
           </div>
         </div>
       </div>
+
+      {/* ZOOM LIGHTBOX MODAL */}
+      {zoomTarget && (
+        <div
+          onClick={() => setZoomTarget(null)}
+          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-gray-950 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">{zoomTarget.title}</h4>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">{zoomTarget.subtitle}</p>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {zoomTotalPages > 1 && (
+                  <div className="flex items-center gap-1 mr-1 px-2 py-1 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xs font-bold text-gray-700 dark:text-gray-200">
+                    <button
+                      type="button"
+                      disabled={zoomPage <= 1 || zoomLoading}
+                      onClick={() => setZoomPage((p) => Math.max(1, p - 1))}
+                      className="p-0.5 hover:text-blue-500 disabled:opacity-30"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span>{zoomPage} / {zoomTotalPages}</span>
+                    <button
+                      type="button"
+                      disabled={zoomPage >= zoomTotalPages || zoomLoading}
+                      onClick={() => setZoomPage((p) => Math.min(zoomTotalPages, p + 1))}
+                      className="p-0.5 hover:text-blue-500 disabled:opacity-30"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={zoomLevel <= 0.5}
+                    onClick={() => setZoomLevel((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                    title="Zoom out"
+                    className="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomLevel(1)}
+                    title="Reset zoom"
+                    className="px-2.5 py-1 text-xs font-black text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 border-x border-gray-200 dark:border-gray-700"
+                  >
+                    {Math.round(zoomLevel * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zoomLevel >= 3}
+                    onClick={() => setZoomLevel((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                    title="Zoom in"
+                    className="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setZoomTarget(null)}
+                  className="p-1.5 rounded-lg text-gray-500 hover:text-red-500 hover:bg-gray-200/60 dark:hover:bg-gray-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-slate-100 dark:bg-slate-950 p-4 flex items-center justify-center min-h-[300px]">
+              {zoomLoading ? (
+                <div className="flex items-center gap-2 text-sm font-bold text-gray-500">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+                  Rendering sharp preview...
+                </div>
+              ) : zoomImgSrc ? (
+                <div className="m-auto flex items-center justify-center">
+                  <img
+                    src={zoomImgSrc}
+                    alt={zoomTarget.title}
+                    className="rounded shadow-lg bg-white transition-all duration-150"
+                    style={
+                      zoomLevel === 1
+                        ? { maxHeight: '72vh', maxWidth: '100%', objectFit: 'contain' }
+                        : { width: `${Math.round(zoomLevel * 600)}px`, maxWidth: 'none', height: 'auto' }
+                    }
+                  />
+                </div>
+              ) : (
+                <p className="text-sm text-gray-400">Preview unavailable for this file.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IMAGE CROP MODAL */}
+      {cropModalItem && cropSourceUrl && (
+        <div
+          onClick={() => !isApplyingCrop && closeCropModal()}
+          className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[92vh] bg-white dark:bg-gray-950 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Crop className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">
+                  Crop Image — {cropModalItem.file.name}
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={isApplyingCrop}
+                onClick={closeCropModal}
+                className="p-1.5 rounded-lg text-gray-500 hover:text-red-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Aspect Ratio Presets */}
+            <div className="px-4 py-2.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2 flex-wrap bg-white dark:bg-gray-950">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {CROP_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setCropAspect(preset.ratio);
+                      setCropRect(buildCenteredCropRect(preset.ratio, cropImgDims.w, cropImgDims.h));
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-all ${
+                      cropAspect === preset.ratio
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-gray-50 dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-emerald-500'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={resetCropForItem}
+                className="text-xs font-bold text-gray-500 hover:text-blue-600 flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {cropModalItem.isCropped ? 'Restore Original' : 'Full Image'}
+              </button>
+            </div>
+
+            {/* Interactive Crop Canvas Area */}
+            <div className="flex-1 overflow-auto bg-slate-900 p-4 flex items-center justify-center select-none">
+              <div
+                ref={cropStageRef}
+                className="relative inline-block max-w-full max-h-[58vh] touch-none"
+              >
+                <img
+                  src={cropSourceUrl}
+                  alt="Crop target"
+                  draggable={false}
+                  onLoad={(e) => {
+                    const nw = e.currentTarget.naturalWidth || 1;
+                    const nh = e.currentTarget.naturalHeight || 1;
+                    setCropImgDims({ w: nw, h: nh });
+                  }}
+                  className="block max-w-full max-h-[58vh] object-contain pointer-events-none select-none"
+                />
+
+                {/* Dimmed backdrop outside crop region via large box-shadow */}
+                <div
+                  onPointerDown={(e) => handleCropPointerDown(e, 'move')}
+                  className="absolute border-2 border-emerald-400 cursor-move touch-none"
+                  style={{
+                    left: `${cropRect.x}%`,
+                    top: `${cropRect.y}%`,
+                    width: `${cropRect.w}%`,
+                    height: `${cropRect.h}%`,
+                    boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)'
+                  }}
+                >
+                  {/* Subtle rule-of-thirds guide lines */}
+                  <div className="absolute inset-0 pointer-events-none grid grid-cols-3 grid-rows-3 opacity-35">
+                    {[...Array(9)].map((_, i) => (
+                      <div key={i} className="border border-white/50" />
+                    ))}
+                  </div>
+
+                  {/* 4 Corner Drag Handles */}
+                  <div
+                    onPointerDown={(e) => handleCropPointerDown(e, 'nw')}
+                    className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-white border-2 border-emerald-500 shadow cursor-nwse-resize touch-none"
+                  />
+                  <div
+                    onPointerDown={(e) => handleCropPointerDown(e, 'ne')}
+                    className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-white border-2 border-emerald-500 shadow cursor-nesw-resize touch-none"
+                  />
+                  <div
+                    onPointerDown={(e) => handleCropPointerDown(e, 'sw')}
+                    className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-white border-2 border-emerald-500 shadow cursor-nesw-resize touch-none"
+                  />
+                  <div
+                    onPointerDown={(e) => handleCropPointerDown(e, 'se')}
+                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-white border-2 border-emerald-500 shadow cursor-nwse-resize touch-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-3">
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                Drag corners to resize · Drag inside to move
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isApplyingCrop}
+                  onClick={closeCropModal}
+                  className="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isApplyingCrop}
+                  onClick={applyCrop}
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isApplyingCrop ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  Apply Crop
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
