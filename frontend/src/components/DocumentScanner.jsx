@@ -9,7 +9,8 @@ import {
   UploadCloud, Crop, Image as ImageIcon, Check,
   Trash2, SlidersHorizontal, RotateCw,
   ZoomIn, ZoomOut, Maximize, MousePointer2, LayoutDashboard, Loader2,
-  CopyPlus, LayoutTemplate, Undo2, Download, Copy, CreditCard, AlertCircle
+  CopyPlus, LayoutTemplate, Undo2, Download, Copy, CreditCard, AlertCircle,
+  Camera, ChevronUp, ChevronDown
 } from 'lucide-react';
 
 const PAPER_SIZES = {
@@ -145,6 +146,13 @@ const revokeIfBlob = (url) => {
   }
 };
 
+const sanitizeExportName = (name) =>
+  (name || '')
+    .replace(/\.(pdf|zip)$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export default function DocumentScanner() {
   const [assets, setAssets] = useState([]);
   const [activeAssetId, setActiveAssetId] = useState(null);
@@ -154,12 +162,14 @@ export default function DocumentScanner() {
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(100);
   const [paperSize, setPaperSize] = useState('a4');
+  const [exportName, setExportName] = useState('');
 
   const [globalMode, setGlobalMode] = useState('scanner');
   const [activeTab, setActiveTab] = useState('crop');
 
   const containerRef = useRef(null);
   const stageRef = useRef(null);
+  const cameraInputRef = useRef(null);
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
 
@@ -463,6 +473,70 @@ export default function DocumentScanner() {
     setGlobalMode('a4_builder');
   };
 
+  const moveAsset = (index, direction) => {
+    setAssets((prev) => {
+      const next = [...prev];
+      const target = index + direction;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const applyCanvasPreset = (preset) => {
+    if (canvasObjects.length === 0) return;
+    const pad = 24;
+    if (preset === 'center' && selectedObjectId) {
+      setCanvasObjects((prev) =>
+        prev.map((obj) =>
+          obj.id === selectedObjectId
+            ? { ...obj, x: (stageW - obj.width) / 2, y: (stageH - obj.height) / 2, rotation: 0 }
+            : obj
+        )
+      );
+    } else if (preset === 'fit' && selectedObjectId) {
+      setCanvasObjects((prev) =>
+        prev.map((obj) => {
+          if (obj.id !== selectedObjectId) return obj;
+          const ratio = obj.width / Math.max(1, obj.height);
+          const maxW = stageW - pad * 2;
+          const maxH = stageH - pad * 2;
+          let w = maxW;
+          let h = w / ratio;
+          if (h > maxH) {
+            h = maxH;
+            w = h * ratio;
+          }
+          return { ...obj, x: (stageW - w) / 2, y: (stageH - h) / 2, width: w, height: h, rotation: 0 };
+        })
+      );
+    } else if (preset === 'stack') {
+      const gap = 16;
+      const count = canvasObjects.length;
+      const slotH = Math.max(80, (stageH - pad * 2 - gap * (count - 1)) / count);
+      const maxW = stageW - pad * 2;
+      setCanvasObjects((prev) =>
+        prev.map((obj, idx) => {
+          const ratio = obj.width / Math.max(1, obj.height);
+          let h = slotH;
+          let w = h * ratio;
+          if (w > maxW) {
+            w = maxW;
+            h = w / ratio;
+          }
+          return {
+            ...obj,
+            x: (stageW - w) / 2,
+            y: pad + idx * (slotH + gap) + (slotH - h) / 2,
+            width: w,
+            height: h,
+            rotation: 0
+          };
+        })
+      );
+    }
+  };
+
   const handleExportCanvasPDF = async () => {
     if (!stageRef.current || canvasObjects.length === 0) return;
     setIsProcessing(true);
@@ -486,11 +560,12 @@ export default function DocumentScanner() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `PrepPrint_${paperSize.toUpperCase()}_Canvas_${Date.now()}.pdf`;
+      const cleaned = sanitizeExportName(exportName);
+      link.download = cleaned ? `${cleaned}.pdf` : `PrepPrint_${paperSize.toUpperCase()}_Canvas.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (err) {
       console.error(err);
       setError('Failed to export canvas PDF.');
@@ -513,7 +588,8 @@ export default function DocumentScanner() {
         folder.file(`PrepPrint_Page_${i + 1}.jpg`, blob);
       }
       const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `PrepPrint_Pro_Scans_${Date.now()}.zip`);
+      const cleaned = sanitizeExportName(exportName);
+      saveAs(content, cleaned ? `${cleaned}.zip` : `PrepPrint_Pro_Scans.zip`);
     } catch (err) {
       console.error(err);
       setError('Failed to create ZIP file.');
@@ -544,7 +620,15 @@ export default function DocumentScanner() {
             ctx.fillStyle = '#FFFFFF';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0);
-            canvas.toBlob((blob) => blob.arrayBuffer().then(resolve).catch(reject), 'image/jpeg', 0.95);
+            canvas.toBlob((blob) => {
+              canvas.width = 0;
+              canvas.height = 0;
+              if (!blob) {
+                reject(new Error('Failed to encode scan page.'));
+                return;
+              }
+              blob.arrayBuffer().then(resolve).catch(reject);
+            }, 'image/jpeg', 0.95);
           };
           img.onerror = reject;
           img.src = targetUrl;
@@ -580,11 +664,12 @@ export default function DocumentScanner() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `PrepPrint_Scans_${paperSize.toUpperCase()}_${Date.now()}.pdf`;
+      const cleaned = sanitizeExportName(exportName);
+      link.download = cleaned ? `${cleaned}.pdf` : `PrepPrint_Scans_${paperSize.toUpperCase()}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (err) {
       console.error(err);
       setError('Failed to export PDF.');
@@ -605,6 +690,28 @@ export default function DocumentScanner() {
           <p className="text-gray-500 dark:text-slate-400 text-center max-w-sm text-sm">
             Drag and drop PDFs or photos to deskew, enhance, and export crisp print-ready scans.
           </p>
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) onDrop(Array.from(e.target.files));
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              cameraInputRef.current?.click();
+            }}
+            className="mt-6 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-xl shadow-md flex items-center gap-2 transition-colors"
+          >
+            <Camera className="w-4 h-4" />
+            Snap Photo with Camera
+          </button>
         </div>
       </div>
     );
@@ -702,12 +809,31 @@ export default function DocumentScanner() {
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
-                <div className="bg-white dark:bg-slate-900 p-1.5 flex border-t border-gray-200 dark:border-slate-800">
+                <div className="bg-white dark:bg-slate-900 p-1.5 flex items-center gap-1 border-t border-gray-200 dark:border-slate-800">
                   <button
+                    type="button"
+                    onClick={() => moveAsset(index, -1)}
+                    disabled={index === 0}
+                    title="Move page earlier"
+                    className="p-1 text-gray-500 hover:text-blue-600 disabled:opacity-25 rounded hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveAsset(index, 1)}
+                    disabled={index === assets.length - 1}
+                    title="Move page later"
+                    className="p-1 text-gray-500 hover:text-blue-600 disabled:opacity-25 rounded hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleAddToCanvas(asset)}
                     className="flex-1 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 text-[10px] font-bold rounded flex items-center justify-center hover:bg-blue-100 transition-colors uppercase"
                   >
-                    <CopyPlus className="w-3 h-3 mr-1" /> Add to Sheet
+                    <CopyPlus className="w-3 h-3 mr-1" /> Sheet
                   </button>
                 </div>
               </div>
@@ -935,6 +1061,18 @@ export default function DocumentScanner() {
             </div>
 
             <div className="p-4 border-t border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900 flex flex-col gap-2">
+              <div className="flex items-center bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                <input
+                  type="text"
+                  value={exportName}
+                  onChange={(e) => setExportName(e.target.value)}
+                  placeholder={`PrepPrint_Scans_${paperSize.toUpperCase()}`}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                />
+                <span className="px-2 py-1.5 text-[10px] font-bold bg-gray-100 dark:bg-slate-900 text-gray-500 border-l border-gray-300 dark:border-slate-700 select-none">
+                  .pdf/.zip
+                </span>
+              </div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <span className="text-[11px] font-black text-gray-500 uppercase">Paper Size</span>
                 <select
@@ -978,8 +1116,40 @@ export default function DocumentScanner() {
               </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {canvasObjects.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-black text-gray-500 uppercase">Quick Layout Presets</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={!selectedObjectId}
+                      onClick={() => applyCanvasPreset('center')}
+                      className="py-2 px-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg text-gray-700 dark:text-gray-200 hover:border-blue-400 disabled:opacity-40 transition-colors"
+                    >
+                      Center Selected
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selectedObjectId}
+                      onClick={() => applyCanvasPreset('fit')}
+                      className="py-2 px-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg text-gray-700 dark:text-gray-200 hover:border-blue-400 disabled:opacity-40 transition-colors"
+                    >
+                      Fit Full Page
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => applyCanvasPreset('stack')}
+                    className="w-full py-2 px-2 text-xs font-bold bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 transition-colors"
+                  >
+                    Auto-Stack All Items Vertically
+                  </button>
+                </div>
+              )}
+
               {selectedObjectId ? (
                 <button
+                  type="button"
                   onClick={() => {
                     setCanvasObjects((prev) => prev.filter((obj) => obj.id !== selectedObjectId));
                     setSelectedObjectId(null);
@@ -991,12 +1161,24 @@ export default function DocumentScanner() {
               ) : (
                 <p className="text-xs text-gray-400 text-center py-4">
                   {canvasObjects.length === 0
-                    ? 'Click "Add to Sheet" on any page to place it here.'
-                    : 'Tap any item on the sheet to resize, rotate, or delete it.'}
+                    ? 'Click "Sheet" on any page to place it here.'
+                    : 'Tap any item on the sheet to center, fit, resize, rotate, or delete it.'}
                 </p>
               )}
             </div>
-            <div className="p-4 border-t border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900">
+            <div className="p-4 border-t border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900 space-y-2">
+              <div className="flex items-center bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                <input
+                  type="text"
+                  value={exportName}
+                  onChange={(e) => setExportName(e.target.value)}
+                  placeholder={`PrepPrint_${paperSize.toUpperCase()}_Canvas`}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                />
+                <span className="px-2 py-1.5 text-[10px] font-bold bg-gray-100 dark:bg-slate-900 text-gray-500 border-l border-gray-300 dark:border-slate-700 select-none">
+                  .pdf
+                </span>
+              </div>
               <button
                 onClick={handleExportCanvasPDF}
                 disabled={canvasObjects.length === 0 || isProcessing}
