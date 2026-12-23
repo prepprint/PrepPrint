@@ -199,7 +199,7 @@ def get_grid_layout(
     return rects, rows * cols, page_w, page_h
 
 
-def apply_inversion_and_outline(page, render_rect, do_invert, show_outline, outline_rgb):
+def apply_inversion(page, render_rect, do_invert):
     if do_invert:
         annot = page.add_rect_annot(render_rect)
         # Strip PyMuPDF's default 1pt red annotation border completely
@@ -207,23 +207,23 @@ def apply_inversion_and_outline(page, render_rect, do_invert, show_outline, outl
         annot.set_colors(stroke=[], fill=(1, 1, 1))
         annot.update(fill_color=(1, 1, 1), blend_mode=fitz.PDF_BM_Difference)
 
-    if show_outline and outline_rgb is not None:
-        # Draw 0.5pt outside render_rect so PDF_BM_Difference never inverts the chosen border color
-        border_rect = fitz.Rect(
-            render_rect.x0 - 0.5,
-            render_rect.y0 - 0.5,
-            render_rect.x1 + 0.5,
-            render_rect.y1 + 0.5
-        )
-        page.draw_rect(border_rect, color=outline_rgb, width=0.75)
 
-
-def finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up):
-    # Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
+def finalize_pdf_pages(
+    out_doc, do_invert, custom_watermark, n_up,
+    outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0)
+):
+    # 1. Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
     if do_invert and hasattr(out_doc, "bake"):
         out_doc.bake(annots=True, widgets=False)
 
-    # Strict Painter's Algorithm: stamp red watermark LAST on top of baked content
+    # 2. Strict Painter's Algorithm: draw slide outlines AFTER baking so adjacent slides at slide_gap=0
+    #    never have their borders inverted into white lines by neighboring Difference masks
+    if show_outline and outline_rgb is not None and outline_rects:
+        for page_idx, rect in outline_rects:
+            if 0 <= page_idx < len(out_doc):
+                out_doc[page_idx].draw_rect(rect, color=outline_rgb, width=0.75)
+
+    # 3. Stamp red watermark LAST on top of baked content and outlines
     wm_fontsize = 14 if n_up == 1 else 12
     for out_page in out_doc:
         stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize)
@@ -233,7 +233,8 @@ def process_pdf_pages(
     doc, page_indices, n_up, orientation, gutter_type, out_doc,
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=6,
     show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
-    current_rect_idx=0, new_page=None, active_grid_rects=None
+    current_rect_idx=0, new_page=None, active_grid_rects=None,
+    outline_rects=None
 ):
 
     def create_new_page(ref_w, ref_h):
@@ -277,7 +278,9 @@ def process_pdf_pages(
         )
 
         new_page.show_pdf_page(render_rect, doc, page_num)
-        apply_inversion_and_outline(new_page, render_rect, do_invert, show_outline, outline_rgb)
+        apply_inversion(new_page, render_rect, do_invert)
+        if show_outline and outline_rects is not None:
+            outline_rects.append((new_page.number, render_rect))
 
         current_rect_idx += 1
         if current_rect_idx >= max_per_page:
@@ -323,14 +326,18 @@ def process_pdf_endpoint():
             return jsonify({"error": "No valid pages selected to process."}), 400
 
         out_doc = fitz.open()
+        outline_rects = []
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
             paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
             slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
-            grid_layout=grid_layout
+            grid_layout=grid_layout, outline_rects=outline_rects
         )
 
-        finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
+        finalize_pdf_pages(
+            out_doc, do_invert, custom_watermark, n_up,
+            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb
+        )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name
@@ -379,6 +386,7 @@ def merge_pdfs_endpoint():
     out_doc = None
     try:
         out_doc = fitz.open()
+        outline_rects = []
         global_rect_idx, global_active_page, global_grid_rects = 0, None, None
 
         for index, file in enumerate(files):
@@ -392,7 +400,8 @@ def merge_pdfs_endpoint():
                         paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
                         slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
                         grid_layout=grid_layout, current_rect_idx=global_rect_idx,
-                        new_page=global_active_page, active_grid_rects=global_grid_rects
+                        new_page=global_active_page, active_grid_rects=global_grid_rects,
+                        outline_rects=outline_rects
                     )
             finally:
                 doc.close()
@@ -404,7 +413,10 @@ def merge_pdfs_endpoint():
             out_doc = None
             return jsonify({"error": "No valid pages selected to merge."}), 400
 
-        finalize_pdf_pages(out_doc, do_invert, custom_watermark, n_up)
+        finalize_pdf_pages(
+            out_doc, do_invert, custom_watermark, n_up,
+            outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb
+        )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
         temp_path = temp_file.name

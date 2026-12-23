@@ -89,68 +89,66 @@ const clearCanvas = (canvas) => {
   }
 };
 
-// Smart binary-search compression to hit targetBytes at highest visual quality
+// Smart binary-search compression with a STRICT <= targetBytes ceiling
 const compressCanvasToTarget = async (sourceCanvas, format, targetBytes) => {
   const isPng = format === 'png';
   const mimeType = isPng ? 'image/png' : 'image/jpeg';
+  // Keep a small safety margin so rounding never displays 80.1 KB for an 80 KB limit
+  const strictLimit = Math.max(512, Math.floor(targetBytes) - 256);
 
   if (isPng) {
     let bestBlob = await canvasToBlob(sourceCanvas, mimeType);
-    if (bestBlob.size <= targetBytes) return bestBlob;
+    if (bestBlob.size <= strictLimit) return bestBlob;
 
     let scale = 0.85;
-    while (bestBlob.size > targetBytes && scale >= 0.2) {
-      const scaled = drawTransparentCanvas(
-        sourceCanvas,
-        sourceCanvas.width * scale,
-        sourceCanvas.height * scale
-      );
+    while (bestBlob.size > strictLimit && scale >= 0.05) {
+      const nextW = Math.max(16, Math.round(sourceCanvas.width * scale));
+      const nextH = Math.max(16, Math.round(sourceCanvas.height * scale));
+      const scaled = drawTransparentCanvas(sourceCanvas, nextW, nextH);
       bestBlob = await canvasToBlob(scaled, mimeType);
       clearCanvas(scaled);
-      scale -= 0.1;
+      scale *= 0.8;
     }
     return bestBlob;
   }
 
-  // JPEG / JPG: binary search quality between 0.12 and 0.95
+  // JPEG / JPG: binary search quality between 0.05 and 0.94 to stay strictly <= strictLimit
   let workCanvas = sourceCanvas;
   let ownsWorkCanvas = false;
 
   const tryQualitySearch = async (canvas) => {
     const highBlob = await canvasToBlob(canvas, mimeType, 0.94);
-    if (highBlob.size <= targetBytes) return highBlob;
+    if (highBlob.size <= strictLimit) return highBlob;
 
-    let low = 0.12;
+    let low = 0.05;
     let high = 0.94;
     let best = null;
 
-    for (let step = 0; step < 6; step++) {
+    for (let step = 0; step < 7; step++) {
       const mid = (low + high) / 2;
       const candidate = await canvasToBlob(canvas, mimeType, mid);
-      if (candidate.size <= targetBytes) {
+      if (candidate.size <= strictLimit) {
         best = candidate;
         low = mid;
       } else {
         high = mid;
       }
     }
-    return best || (await canvasToBlob(canvas, mimeType, 0.12));
+    return best || (await canvasToBlob(canvas, mimeType, 0.05));
   };
 
   let resultBlob = await tryQualitySearch(workCanvas);
 
-  // If even low JPEG quality exceeds targetBytes, step down dimensions smoothly
+  // If even low JPEG quality exceeds strictLimit, step down dimensions smoothly until strictly under
   let scale = 0.82;
-  while (resultBlob.size > targetBytes && scale >= 0.2) {
+  while (resultBlob.size > strictLimit && scale >= 0.05) {
     if (ownsWorkCanvas) clearCanvas(workCanvas);
-    workCanvas = drawWhiteBackedCanvas(
-      sourceCanvas,
-      sourceCanvas.width * scale,
-      sourceCanvas.height * scale
-    );
+    const nextW = Math.max(16, Math.round(sourceCanvas.width * scale));
+    const nextH = Math.max(16, Math.round(sourceCanvas.height * scale));
+    workCanvas = drawWhiteBackedCanvas(sourceCanvas, nextW, nextH);
     ownsWorkCanvas = true;
     resultBlob = await tryQualitySearch(workCanvas);
-    scale -= 0.12;
+    scale *= 0.82;
   }
 
   if (ownsWorkCanvas) clearCanvas(workCanvas);
@@ -158,34 +156,70 @@ const compressCanvasToTarget = async (sourceCanvas, format, targetBytes) => {
 };
 
 const buildPdfFromCanvases = async (renderedPages, targetBytes, label, onProgress) => {
-  const pdfDoc = await PDFDocument.create();
   const totalPages = renderedPages.length;
-  // Reserve ~10% for PDF object overhead
-  const perPageBudget = Math.max(6 * 1024, Math.floor((targetBytes * 0.9) / totalPages));
+  // Hard ceiling strictly below targetKb * 1024 so output never exceeds the user's limit
+  const hardLimit = Math.max(2048, Math.floor(targetBytes) - 256);
+  const estOverhead = 2600 + totalPages * 650;
+  let perPageBudget = Math.max(1024, Math.floor((hardLimit - estOverhead) / totalPages));
 
-  for (let i = 0; i < totalPages; i++) {
-    onProgress(`Compressing ${label}${totalPages > 1 ? ` (${i + 1}/${totalPages})` : ''}...`);
-    const { canvas, widthPt, heightPt } = renderedPages[i];
-    const jpgBlob = await compressCanvasToTarget(canvas, 'jpg', perPageBudget);
-    clearCanvas(canvas);
+  let bestBytes = null;
 
-    const jpgBytes = await jpgBlob.arrayBuffer();
-    const embedded = await pdfDoc.embedJpg(jpgBytes);
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const pdfDoc = await PDFDocument.create();
+      let totalJpgBytes = 0;
 
-    let pageW = widthPt;
-    let pageH = heightPt;
-    if (pageW > 842 || pageH > 1191) {
-      const fitScale = Math.min(595.28 / pageW, 841.89 / pageH);
-      pageW = pageW * fitScale;
-      pageH = pageH * fitScale;
+      for (let i = 0; i < totalPages; i++) {
+        const passTag = attempt > 0 ? ` · Fine-tuning pass ${attempt + 1}` : '';
+        onProgress(
+          `Compressing ${label}${totalPages > 1 ? ` (${i + 1}/${totalPages})` : ''}${passTag}...`
+        );
+        const { canvas, widthPt, heightPt } = renderedPages[i];
+        const jpgBlob = await compressCanvasToTarget(canvas, 'jpg', perPageBudget);
+        const jpgBytes = await jpgBlob.arrayBuffer();
+        totalJpgBytes += jpgBytes.byteLength;
+
+        const embedded = await pdfDoc.embedJpg(jpgBytes);
+
+        let pageW = widthPt;
+        let pageH = heightPt;
+        if (pageW > 842 || pageH > 1191) {
+          const fitScale = Math.min(595.28 / pageW, 841.89 / pageH);
+          pageW = pageW * fitScale;
+          pageH = pageH * fitScale;
+        }
+
+        const page = pdfDoc.addPage([pageW, pageH]);
+        page.drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
+      }
+
+      const pdfBytes = await pdfDoc.save();
+      if (!bestBytes || pdfBytes.length < bestBytes.length) {
+        bestBytes = pdfBytes;
+      }
+
+      if (pdfBytes.length <= hardLimit) {
+        return new Blob([pdfBytes], { type: 'application/pdf' });
+      }
+
+      // Measure real PDF container overhead and tighten per-page image budget for next pass
+      const actualOverhead = Math.max(0, pdfBytes.length - totalJpgBytes);
+      const availableForImages = Math.max(
+        totalPages * 512,
+        hardLimit - actualOverhead - 512
+      );
+      const nextBudget = Math.max(512, Math.floor((availableForImages / totalPages) * 0.94));
+      if (nextBudget >= perPageBudget) {
+        perPageBudget = Math.max(512, Math.floor(perPageBudget * 0.8));
+      } else {
+        perPageBudget = nextBudget;
+      }
     }
 
-    const page = pdfDoc.addPage([pageW, pageH]);
-    page.drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
+    return new Blob([bestBytes], { type: 'application/pdf' });
+  } finally {
+    renderedPages.forEach(({ canvas }) => clearCanvas(canvas));
   }
-
-  const pdfBytes = await pdfDoc.save();
-  return new Blob([pdfBytes], { type: 'application/pdf' });
 };
 
 const buildCenteredCropRect = (ratio, imgW, imgH) => {
