@@ -181,6 +181,7 @@ const buildPdfFromCanvases = async (renderedPages, targetBytes, label, onProgres
 
 export default function Compressor() {
   const [files, setFiles] = useState([]);
+  const [selectedFileId, setSelectedFileId] = useState(null);
   const [targetKb, setTargetKb] = useState(150);
   const [outputFormat, setOutputFormat] = useState('same');
   const [mergeToSinglePdf, setMergeToSinglePdf] = useState(false);
@@ -202,6 +203,7 @@ export default function Compressor() {
   filesRef.current = files;
   const resultsRef = useRef(resultItems);
   resultsRef.current = resultItems;
+  const pendingPdfThumbsRef = useRef(new Set());
 
   useEffect(() => {
     if (window.pdfjsLib) {
@@ -220,13 +222,52 @@ export default function Compressor() {
 
     return () => {
       filesRef.current.forEach((item) => {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        if (item.previewUrl && !item.isDataUrl) URL.revokeObjectURL(item.previewUrl);
       });
       resultsRef.current.forEach((res) => {
         if (res.url) URL.revokeObjectURL(res.url);
       });
     };
   }, []);
+
+  const generatePdfThumbnail = useCallback(async (file, id) => {
+    if (!window.pdfjsLib || pendingPdfThumbsRef.current.has(id)) return;
+    pendingPdfThumbsRef.current.add(id);
+    try {
+      const buffer = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
+      const page = await pdf.getPage(1);
+      const viewport = page.getViewport({ scale: 0.45 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      clearCanvas(canvas);
+      setFiles((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, previewUrl: dataUrl, isDataUrl: true } : item
+        )
+      );
+    } catch (err) {
+      console.error('PDF preview thumbnail failed:', err);
+    } finally {
+      pendingPdfThumbsRef.current.delete(id);
+    }
+  }, []);
+
+  // Generate Page-1 thumbnails for any PDFs added before pdf.js finished loading
+  useEffect(() => {
+    if (!pdfJsLoaded) return;
+    files.forEach((item) => {
+      if (item.isPdf && !item.previewUrl) {
+        generatePdfThumbnail(item.file, item.id);
+      }
+    });
+  }, [pdfJsLoaded, files, generatePdfThumbnail]);
 
   const clearResults = useCallback(() => {
     resultsRef.current.forEach((res) => {
@@ -242,16 +283,22 @@ export default function Compressor() {
     setError('');
     clearResults();
 
-    const mapped = acceptedFiles.map((file) => ({
-      id: Math.random().toString(36).substring(7),
-      file,
-      customName: '',
-      customKb: '',
-      isPdf: file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null
-    }));
+    const mapped = acceptedFiles.map((file) => {
+      const id = Math.random().toString(36).substring(7);
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      return {
+        id,
+        file,
+        customName: '',
+        customKb: '',
+        isPdf,
+        isDataUrl: false,
+        previewUrl: !isPdf && file.type.startsWith('image/') ? URL.createObjectURL(file) : null
+      };
+    });
 
     setFiles((prev) => [...prev, ...mapped].slice(0, 20));
+    setSelectedFileId(mapped[mapped.length - 1].id);
   }, [clearResults]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -299,17 +346,19 @@ export default function Compressor() {
 
   const removeFile = (id) => {
     if (editingFileId === id) cancelRenameFile();
+    if (selectedFileId === id) setSelectedFileId(null);
     const target = files.find((f) => f.id === id);
-    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    if (target?.previewUrl && !target.isDataUrl) URL.revokeObjectURL(target.previewUrl);
     setFiles((prev) => prev.filter((f) => f.id !== id));
     clearResults();
   };
 
   const clearAllFiles = () => {
     files.forEach((f) => {
-      if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      if (f.previewUrl && !f.isDataUrl) URL.revokeObjectURL(f.previewUrl);
     });
     setFiles([]);
+    setSelectedFileId(null);
     setCombinedName('');
     setMergeToSinglePdf(false);
     cancelRenameFile();
@@ -425,6 +474,7 @@ export default function Compressor() {
           id: 'merged-pdf',
           blob: mergedBlob,
           url: URL.createObjectURL(mergedBlob),
+          thumbUrl: files[0]?.previewUrl || null,
           baseName: chosenBase,
           defaultBase,
           ext: 'pdf',
@@ -454,6 +504,7 @@ export default function Compressor() {
               id: `${item.id}-pdf`,
               blob: pdfBlob,
               url: URL.createObjectURL(pdfBlob),
+              thumbUrl: item.previewUrl || null,
               baseName: itemBase,
               defaultBase: `PrepPrint_${origBase}`,
               ext: 'pdf',
@@ -477,6 +528,7 @@ export default function Compressor() {
                 id: `${item.id}-p${pIdx}`,
                 blob: imgBlob,
                 url: URL.createObjectURL(imgBlob),
+                thumbUrl: null,
                 baseName: `${itemBase}${suffix}`,
                 defaultBase: `PrepPrint_${origBase}${suffix}`,
                 ext: imgFmt,
@@ -543,6 +595,7 @@ export default function Compressor() {
       ? Math.round(((totalOriginalBytes - totalOutputBytes) / totalOriginalBytes) * 100)
       : null;
 
+  const activeFile = files.find((f) => f.id === selectedFileId) || files[0] || null;
   const singleResult = resultItems.length === 1 ? resultItems[0] : null;
 
   return (
@@ -703,6 +756,7 @@ export default function Compressor() {
               <div className="max-h-56 overflow-y-auto space-y-1.5">
                 {files.map((item) => {
                   const isEditingThis = editingFileId === item.id;
+                  const isSelected = activeFile?.id === item.id;
                   const targetExt = resolveFormatForFile(item.file);
                   const displayName = item.customName
                     ? `${item.customName}.${targetExt}`
@@ -711,17 +765,35 @@ export default function Compressor() {
                   return (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/40 text-xs"
+                      onClick={() => setSelectedFileId(item.id)}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs border cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/20'
+                          : 'border-transparent bg-gray-50 dark:bg-gray-800/40 hover:border-gray-300 dark:hover:border-gray-700'
+                      }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        {item.isPdf ? (
-                          <FileText className="w-4 h-4 text-blue-500 flex-shrink-0" />
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt=""
+                            className="w-8 h-8 rounded object-cover border border-gray-200 dark:border-gray-700 bg-white flex-shrink-0"
+                          />
                         ) : (
-                          <ImageIcon className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+                          <div className="w-8 h-8 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex items-center justify-center flex-shrink-0">
+                            {item.isPdf ? (
+                              <FileText className="w-4 h-4 text-blue-500" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4 text-emerald-500" />
+                            )}
+                          </div>
                         )}
 
                         {isEditingThis ? (
-                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1.5 flex-1 min-w-0"
+                          >
                             <div className="flex items-center flex-1 bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
                               <input
                                 type="text"
@@ -751,27 +823,28 @@ export default function Compressor() {
                             </button>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              onClick={() => !isProcessing && startRenamingFile(item)}
-                              title="Click to rename"
-                              className="font-semibold text-gray-700 dark:text-gray-200 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                            >
-                              {displayName}
-                            </span>
-                            {item.customName && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
-                                Renamed
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-gray-700 dark:text-gray-200 truncate">
+                                {displayName}
                               </span>
-                            )}
-                            <span className="text-gray-400 flex-shrink-0 hidden sm:inline">
-                              ({formatBytes(item.file.size)})
+                              {item.customName && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
+                                  Renamed
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-gray-400">
+                              {formatBytes(item.file.size)}
                             </span>
                           </div>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center gap-1.5 flex-shrink-0"
+                      >
                         {!(canMergeToPdf && mergeToSinglePdf) && !isEditingThis && (
                           <div
                             title="Custom target size for this file (leave blank to use default)"
@@ -876,18 +949,41 @@ export default function Compressor() {
               <div className="w-full flex flex-col items-center space-y-4">
                 {/* Preview box when idle or single output */}
                 {resultItems.length <= 1 && (
-                  <div className="relative rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 flex flex-col items-center justify-center min-h-[160px] w-full p-3 text-center">
-                    {singleResult?.isImage ? (
-                      <img src={singleResult.url} alt="Compressed Output" className="max-h-48 object-contain" />
-                    ) : singleResult ? (
-                      <>
-                        <FileText className="w-16 h-16 text-blue-500 mb-2" />
-                        <span className="text-xs font-bold text-gray-500">Compressed PDF Ready</span>
-                      </>
-                    ) : files[0].previewUrl ? (
-                      <img src={files[0].previewUrl} alt="Original Preview" className="max-h-48 object-contain opacity-80" />
-                    ) : (
-                      <FileText className="w-16 h-16 text-blue-400 opacity-75" />
+                  <div className="w-full space-y-1.5">
+                    <div className="relative rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 flex flex-col items-center justify-center min-h-[168px] w-full p-3 text-center">
+                      {singleResult?.isImage ? (
+                        <img src={singleResult.url} alt="Compressed Output" className="max-h-48 object-contain" />
+                      ) : singleResult ? (
+                        singleResult.thumbUrl ? (
+                          <div className="relative flex flex-col items-center">
+                            <img src={singleResult.thumbUrl} alt="PDF Preview" className="max-h-44 object-contain rounded shadow-sm" />
+                            <span className="mt-2 text-[11px] font-bold text-blue-600 dark:text-blue-400">Compressed PDF Ready</span>
+                          </div>
+                        ) : (
+                          <>
+                            <FileText className="w-16 h-16 text-blue-500 mb-2" />
+                            <span className="text-xs font-bold text-gray-500">Compressed PDF Ready</span>
+                          </>
+                        )
+                      ) : activeFile?.previewUrl ? (
+                        <img src={activeFile.previewUrl} alt="Selected Preview" className="max-h-48 object-contain rounded shadow-sm" />
+                      ) : (
+                        <FileText className="w-16 h-16 text-blue-400 opacity-75" />
+                      )}
+                    </div>
+
+                    {!singleResult && activeFile && (
+                      <div className="text-center px-1">
+                        <p className="text-xs font-bold text-gray-700 dark:text-gray-200 truncate">
+                          {activeFile.customName
+                            ? `${activeFile.customName}.${resolveFormatForFile(activeFile.file)}`
+                            : activeFile.file.name}
+                        </p>
+                        <p className="text-[11px] text-gray-400">
+                          {formatBytes(activeFile.file.size)}
+                          {files.length > 1 ? ' · Click any file to preview' : ''}
+                        </p>
+                      </div>
                     )}
                   </div>
                 )}
@@ -981,6 +1077,7 @@ export default function Compressor() {
                       {resultItems.map((res) => {
                         const downloadName = `${sanitizeFilename(res.baseName) || res.defaultBase}.${res.ext}`;
                         const isEditingThis = editingResultId === res.id;
+                        const rowThumb = res.isImage ? res.url : res.thumbUrl;
 
                         return (
                           <div
@@ -1018,9 +1115,9 @@ export default function Compressor() {
                             ) : (
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  {res.isImage ? (
+                                  {rowThumb ? (
                                     <img
-                                      src={res.url}
+                                      src={rowThumb}
                                       alt={downloadName}
                                       className="w-8 h-8 rounded object-cover border border-gray-200 dark:border-gray-700 flex-shrink-0 bg-white"
                                     />
