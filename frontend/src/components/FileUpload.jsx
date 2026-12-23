@@ -26,10 +26,12 @@ const OUTLINE_PRESETS = [
 const stripPdfExt = (name) => (name || '').replace(/\.pdf$/i, '');
 
 const sanitizeFilename = (name) =>
-  (name || '')
-    .replace(/[\\/:*?"<>|]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  stripPdfExt(
+    (name || '')
+      .replace(/[\\/:*?"<>|]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  ).trim();
 
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
@@ -110,6 +112,15 @@ export function FileUpload() {
     };
     document.body.appendChild(script);
   }, [API_BASE]);
+
+  useEffect(() => {
+    if (!activeModalFile) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setActiveModalFile(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeModalFile]);
 
   useEffect(() => {
     if (!isGlobalProcessing || !canvasRef.current) return;
@@ -247,7 +258,10 @@ export function FileUpload() {
           canvas.height = viewport.height;
           canvas.width = viewport.width;
           await page.render({ canvasContext: context, viewport: viewport }).promise;
-          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: canvas.toDataURL('image/jpeg', 0.65), keep: true });
+          const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          canvas.width = 0;
+          canvas.height = 0;
+          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep: true });
         }
         setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
       };
@@ -341,6 +355,14 @@ export function FileUpload() {
     setSplitEnd('');
   };
 
+  const keepAllPages = () => {
+    if (!activeModalFile) return;
+    setPageMaps(prev => {
+      const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      return { ...prev, [activeModalFile.id]: currentPages.map(page => ({ ...page, keep: true })) };
+    });
+  };
+
   const processSingleFile = async (fileId, currentFile, customName) => {
     const updateFile = (updates) => setFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...updates } : f));
 
@@ -393,7 +415,7 @@ export function FileUpload() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1500);
 
       updateFile({ status: 'success', progress: 100, statusText: 'Complete!' });
     } catch (err) {
@@ -456,7 +478,7 @@ export function FileUpload() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1500);
 
       setFiles(prev => prev.map(f => ({ ...f, status: 'success', progress: 100, statusText: 'Merged!' })));
     } catch (err) {
@@ -500,6 +522,13 @@ export function FileUpload() {
   const previewHeightPx = Math.round(sheetH * previewScale);
   const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
   const previewGapPx = Math.round(slideGap / 3);
+
+  const totalKeptPages = files.reduce((sum, f) => {
+    const pages = pageMaps[f.id];
+    if (!pages || pages.length === 0) return sum;
+    return sum + pages.filter(p => p.keep).length;
+  }, 0);
+  const estimatedSheets = totalKeptPages > 0 ? Math.ceil(totalKeptPages / nUp) : 0;
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4">
@@ -668,6 +697,12 @@ export function FileUpload() {
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
               {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
             </p>
+            {totalKeptPages > 0 && (
+              <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+                {totalKeptPages} page{totalKeptPages === 1 ? '' : 's'} ➔ {estimatedSheets} print sheet{estimatedSheets === 1 ? '' : 's'}
+                {totalKeptPages > estimatedSheets && ` (saves ${totalKeptPages - estimatedSheets} sheets!)`}
+              </p>
+            )}
             {hasGridFlip && (
               <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
                 <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
@@ -924,18 +959,41 @@ export function FileUpload() {
       )}
 
       {activeModalFile && pageMaps[activeModalFile.id] && (
-        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150">
+        <div
+          onClick={() => setActiveModalFile(null)}
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150"
+          >
             <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gray-50 dark:bg-gray-900/50">
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Keeping <span className="font-semibold text-blue-600">{pageMaps[activeModalFile.id].filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{pageMaps[activeModalFile.id].filter(p => !p.keep).length}</span> pages</p>
               </div>
-              <div className="flex items-center space-x-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
+              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
                 <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice Chapter:</span></div>
-                <input type="number" placeholder="From" value={splitStart} onChange={(e) => setSplitStart(e.target.value)} className="w-14 px-2 py-1 text-xs text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500" />
-                <input type="number" placeholder="To" value={splitEnd} onChange={(e) => setSplitEnd(e.target.value)} className="w-14 px-2 py-1 text-xs text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500" />
-                <button onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="From"
+                  value={splitStart}
+                  onChange={(e) => setSplitStart(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  placeholder="To"
+                  value={splitEnd}
+                  onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                />
+                <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
+                <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
               </div>
               <button onClick={() => setActiveModalFile(null)} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
             </div>
