@@ -1,92 +1,37 @@
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  html {
-    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
-    scroll-behavior: smooth;
-    -webkit-tap-highlight-color: transparent;
-  }
-
   body {
-    @apply bg-paper-50 text-ink dark:bg-studio-950 dark:text-ink-dark transition-colors duration-150 selection:bg-brand-600/15 selection:text-brand-700 dark:selection:bg-brand-500/25 dark:selection:text-blue-200;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    @apply bg-white text-gray-900 transition-colors duration-200 dark:bg-gray-950 dark:text-gray-100;
   }
-
-  /* Crisp keyboard focus rings without cluttering mouse clicks */
-  :focus-visible {
-    @apply outline-none ring-2 ring-brand-600/70 dark:ring-brand-500/80 ring-offset-2 ring-offset-paper-50 dark:ring-offset-studio-950;
+}
+@keyframes prepprint-snowfall {
+  0% {
+    transform: translateY(-10vh) translateX(0);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.7;
+  }
+  90% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(105vh) translateX(20px);
+    opacity: 0;
   }
 }
 
-@layer utilities {
-  /* Pure CSS architectural dot-grid for studio preview stages (0 KB network cost) */
-  .bg-studio-grid {
-    background-image: radial-gradient(rgba(20, 21, 24, 0.11) 1px, transparent 1px);
-    background-size: 20px 20px;
-  }
-
-  .dark .bg-studio-grid {
-    background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
-    background-size: 20px 20px;
-  }
-
-  /* Tabular numerals for crisp KB, mm, page, and sheet counters */
-  .tnum {
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* Safe bottom inset for mobile bottom navigation bar */
-  .pb-safe {
-    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
-  }
-}
-
-/* Subtle custom scrollbars for desktop */
-@media (pointer: fine) {
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: rgba(93, 96, 105, 0.25);
-    border-radius: 9999px;
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(93, 96, 105, 0.45);
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  .dark ::-webkit-scrollbar-thumb {
-    background: rgba(148, 152, 164, 0.22);
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  .dark ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 152, 164, 0.4);
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-page-in {
-    animation: none !important;
-  }
+.prepprint-snowflake {
+  position: fixed;
+  top: -10vh;
+  pointer-events: none;
+  user-select: none;
+  z-index: 40;
+  will-change: transform;
+  animation-name: prepprint-snowfall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
 }
