@@ -1,6 +1,9 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { Scissors, UserSquare2, UploadCloud, Loader2, Download, Printer, Trash2 } from 'lucide-react';
+import {
+  Scissors, UserSquare2, UploadCloud, Loader2, Download, Printer, Trash2,
+  Camera, Type, ZoomIn
+} from 'lucide-react';
 import { removeBackground } from '@imgly/background-removal';
 
 const SHEET_SIZES = [
@@ -19,6 +22,13 @@ const revokeIfBlob = (url) => {
   }
 };
 
+const sanitizeName = (name) =>
+  (name || '')
+    .replace(/\.(png|jpe?g|pdf)$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export default function PortraitStudio() {
   const [assets, setAssets] = useState([]);
   const [activeAssetId, setActiveAssetId] = useState(null);
@@ -26,6 +36,19 @@ export default function PortraitStudio() {
   const [mode, setMode] = useState('cutout');
   const [bgColor, setBgColor] = useState('transparent');
   const [paperSize, setPaperSize] = useState('a4');
+  const [outputName, setOutputName] = useState('');
+
+  // Passport Framing + Optional NEET/SSC Name & Date Strip (100% browser-side)
+  const [photoZoom, setPhotoZoom] = useState(100);
+  const [photoOffsetY, setPhotoOffsetY] = useState(0);
+  const [showNameDate, setShowNameDate] = useState(false);
+  const [candidateName, setCandidateName] = useState('');
+  const [photoDate, setPhotoDate] = useState(() => {
+    const d = new Date();
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return `${dd}-${mm}-${d.getFullYear()}`;
+  });
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressText, setProgressText] = useState('');
@@ -34,6 +57,7 @@ export default function PortraitStudio() {
 
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
+  const cameraInputRef = useRef(null);
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
@@ -49,32 +73,42 @@ export default function PortraitStudio() {
   }, [API_BASE]);
 
   const colors = [
-    { name: 'Transparent', value: 'transparent', class: 'bg-gray-200 bg-[url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAAXNSR0IArs4c6QAAACVJREFUKFNjZCASMDKgAoho4M+fP/9x6sQqwCXHqGKUg8jQAAA1qAo0c42n+QAAAABJRU5ErkJggg==")]' },
-    { name: 'White', value: '#ffffff', class: 'bg-white border-2 border-gray-200' },
+    {
+      name: 'Transparent',
+      value: 'transparent',
+      class:
+        'bg-gray-200 bg-[url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAAXNSR0IArs4c6QAAACVJREFUKFNjZCASMDKgAoho4M+fP/9x6sQqwCXHqGKUg8jQAAA1qAo0c42n+QAAAABJRU5ErkJggg==")]'
+    },
+    { name: 'White (NEET/NTA)', value: '#ffffff', class: 'bg-white border-2 border-gray-300' },
+    { name: 'Sky Blue', value: '#bae6fd', class: 'bg-sky-200 border border-sky-300' },
     { name: 'Passport Blue', value: '#3b82f6', class: 'bg-blue-500' },
     { name: 'Visa Red', value: '#ef4444', class: 'bg-red-500' },
     { name: 'Studio Grey', value: '#e2e8f0', class: 'bg-slate-200' }
   ];
 
-  const onDrop = useCallback((acceptedFiles) => {
-    setError('');
-    const newAssets = acceptedFiles.map((file) => ({
-      id: Math.random().toString(36).substring(7),
-      file,
-      name: file.name,
-      originalUrl: URL.createObjectURL(file),
-      processedUrl: null
-    }));
+  const addFiles = useCallback(
+    (incomingFiles) => {
+      if (!incomingFiles || incomingFiles.length === 0) return;
+      setError('');
+      const newAssets = incomingFiles.map((file) => ({
+        id: Math.random().toString(36).substring(7),
+        file,
+        name: file.name,
+        originalUrl: URL.createObjectURL(file),
+        processedUrl: null
+      }));
 
-    setAssets((prev) => {
-      const updated = [...prev, ...newAssets];
-      if (!activeAssetId && updated.length > 0) setActiveAssetId(updated[0].id);
-      return updated;
-    });
-  }, [activeAssetId]);
+      setAssets((prev) => {
+        const updated = [...prev, ...newAssets];
+        if (!activeAssetId && updated.length > 0) setActiveAssetId(updated[0].id);
+        return updated;
+      });
+    },
+    [activeAssetId]
+  );
 
   const { getRootProps, getInputProps } = useDropzone({
-    onDrop,
+    onDrop: addFiles,
     accept: { 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.heic'] }
   });
 
@@ -127,38 +161,109 @@ export default function PortraitStudio() {
     }
   };
 
-  const generateCombinedImage = async () => {
+  // Render final image: exact 35:45 passport framing (no face stretching!) + optional Name/Date strip
+  const generateCombinedImage = async (mimeType = 'image/png') => {
     return new Promise((resolve) => {
       if (!activeAsset?.processedUrl) return resolve(null);
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
       const img = new Image();
       img.onload = () => {
-        canvas.width = img.width;
-        canvas.height = img.height;
-        if (bgColor !== 'transparent') {
-          ctx.fillStyle = bgColor;
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        if (mode === 'passport') {
+          // True 35 x 45 mm aspect ratio at crisp 300+ DPI (413 x 531 px)
+          const targetW = 413;
+          const targetH = 531;
+          canvas.width = targetW;
+          canvas.height = targetH;
+
+          const fillBg = bgColor === 'transparent' ? '#ffffff' : bgColor;
+          ctx.fillStyle = fillBg;
+          ctx.fillRect(0, 0, targetW, targetH);
+
+          // Cover-fit image into 35:45 frame with user zoom & vertical offset
+          const baseScale = Math.max(targetW / img.width, targetH / img.height);
+          const finalScale = baseScale * (photoZoom / 100);
+          const drawW = img.width * finalScale;
+          const drawH = img.height * finalScale;
+          const dx = (targetW - drawW) / 2;
+          const dy = (targetH - drawH) / 2 + (photoOffsetY / 100) * targetH;
+
+          ctx.drawImage(img, dx, dy, drawW, drawH);
+
+          // Optional Indian Exam Name & Date Strip (NEET / SSC / UPSC)
+          if (showNameDate && (candidateName.trim() || photoDate.trim())) {
+            const stripH = candidateName.trim() && photoDate.trim() ? 76 : 46;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, targetH - stripH, targetW, stripH);
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, targetH - stripH);
+            ctx.lineTo(targetW, targetH - stripH);
+            ctx.stroke();
+
+            ctx.fillStyle = '#0f172a';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            if (candidateName.trim() && photoDate.trim()) {
+              ctx.font = 'bold 22px Arial, sans-serif';
+              ctx.fillText(candidateName.trim().toUpperCase(), targetW / 2, targetH - stripH + 25, targetW - 20);
+              ctx.font = 'bold 18px Arial, sans-serif';
+              ctx.fillText(photoDate.trim(), targetW / 2, targetH - 22, targetW - 20);
+            } else {
+              ctx.font = 'bold 21px Arial, sans-serif';
+              ctx.fillText(
+                (candidateName.trim() || photoDate.trim()).toUpperCase(),
+                targetW / 2,
+                targetH - stripH / 2,
+                targetW - 20
+              );
+            }
+          }
+        } else {
+          canvas.width = img.width;
+          canvas.height = img.height;
+          if (bgColor !== 'transparent') {
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          } else if (mimeType === 'image/jpeg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          ctx.drawImage(img, 0, 0);
         }
-        ctx.drawImage(img, 0, 0);
-        canvas.toBlob((blob) => resolve(blob), 'image/png');
+
+        canvas.toBlob(
+          (blob) => {
+            canvas.width = 0;
+            canvas.height = 0;
+            resolve(blob);
+          },
+          mimeType,
+          0.95
+        );
       };
+      img.onerror = () => resolve(null);
       img.src = activeAsset.processedUrl;
     });
   };
 
-  const handleDownloadImage = async () => {
-    const blob = await generateCombinedImage();
+  const handleDownloadImage = async (format = 'png') => {
+    const mimeType = format === 'jpg' ? 'image/jpeg' : 'image/png';
+    const blob = await generateCombinedImage(mimeType);
     if (!blob) return;
-    const url = URL.createObjectURL(blob);
+    const dlBlob = new Blob([blob], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(dlBlob);
     const link = document.createElement('a');
     link.href = url;
-    const baseName = activeAsset.name.replace(/\.[^/.]+$/, '');
-    link.download = `PrepPrint_Cutout_${baseName}.png`;
+    const origBase = activeAsset.name.replace(/\.[^/.]+$/, '');
+    const customBase = sanitizeName(outputName);
+    const prefix = mode === 'passport' ? 'PrepPrint_Passport' : 'PrepPrint_Cutout';
+    link.download = `${customBase || `${prefix}_${origBase}`}.${format}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   const handleDownloadSheet = async () => {
@@ -166,14 +271,14 @@ export default function PortraitStudio() {
     setError('');
     setProgressPercent(0);
     setProgressText(`Compiling ${paperSize.toUpperCase()} PDF Sheet...`);
-    const blob = await generateCombinedImage();
+    const blob = await generateCombinedImage('image/jpeg');
     if (!blob) {
       setIsProcessing(false);
       return;
     }
 
     const formData = new FormData();
-    formData.append('file', blob, 'passport.png');
+    formData.append('file', blob, 'passport.jpg');
     formData.append('paper_size', paperSize);
 
     try {
@@ -190,12 +295,13 @@ export default function PortraitStudio() {
       const url = URL.createObjectURL(pdfBlob);
       const link = document.createElement('a');
       link.href = url;
-      const baseName = activeAsset.name.replace(/\.[^/.]+$/, '');
-      link.download = `PrepPrint_${paperSize.toUpperCase()}_PassportSheet_${baseName}.pdf`;
+      const origBase = activeAsset.name.replace(/\.[^/.]+$/, '');
+      const customBase = sanitizeName(outputName);
+      link.download = `${customBase || `PrepPrint_${paperSize.toUpperCase()}_PassportSheet_${origBase}`}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (err) {
       console.error(err);
       setError(err.message || 'Error generating passport print sheet.');
@@ -208,21 +314,37 @@ export default function PortraitStudio() {
     <div className="w-full max-w-7xl mx-auto flex flex-col p-4 md:p-6 pb-24">
       <div className="flex flex-col items-center mb-8 text-center">
         <h2 className="text-3xl font-black text-gray-900 dark:text-white flex items-center justify-center mb-4">
-          Pro Cutout &amp; ID Studio
+          Pro Cutout &amp; Passport Studio
         </h2>
 
         <div className="flex bg-gray-200 dark:bg-slate-800 p-1 rounded-xl shadow-inner max-w-sm w-full">
           <button
-            onClick={() => { setMode('cutout'); setBgColor('transparent'); }}
-            className={`flex-1 flex items-center justify-center py-2 px-4 rounded-lg text-sm font-bold transition-all ${mode === 'cutout' ? 'bg-white dark:bg-slate-700 shadow text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}
+            type="button"
+            onClick={() => {
+              setMode('cutout');
+              setBgColor('transparent');
+            }}
+            className={`flex-1 flex items-center justify-center py-2 px-4 rounded-lg text-sm font-bold transition-all ${
+              mode === 'cutout'
+                ? 'bg-white dark:bg-slate-700 shadow text-blue-600'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
           >
             <Scissors className="w-4 h-4 mr-2" /> Freeform Cutout
           </button>
           <button
-            onClick={() => { setMode('passport'); setBgColor('#ffffff'); }}
-            className={`flex-1 flex items-center justify-center py-2 px-4 rounded-lg text-sm font-bold transition-all ${mode === 'passport' ? 'bg-white dark:bg-slate-700 shadow text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}
+            type="button"
+            onClick={() => {
+              setMode('passport');
+              setBgColor('#ffffff');
+            }}
+            className={`flex-1 flex items-center justify-center py-2 px-4 rounded-lg text-sm font-bold transition-all ${
+              mode === 'passport'
+                ? 'bg-white dark:bg-slate-700 shadow text-blue-600'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
           >
-            <UserSquare2 className="w-4 h-4 mr-2" /> Passport / ID
+            <UserSquare2 className="w-4 h-4 mr-2" /> Passport / Exam
           </button>
         </div>
       </div>
@@ -234,27 +356,63 @@ export default function PortraitStudio() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-3 lg:sticky lg:top-24 flex flex-col bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm max-h-[600px]">
-          <div {...getRootProps()} className="p-4 border-b border-dashed border-gray-300 dark:border-slate-700 bg-blue-50/50 dark:bg-blue-900/10 cursor-pointer hover:bg-blue-50 transition-colors text-center">
+        {/* LEFT COLUMN: Photo Batch Queue */}
+        <div className="lg:col-span-3 lg:sticky lg:top-24 flex flex-col bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm max-h-[660px]">
+          <div
+            {...getRootProps()}
+            className="p-4 border-b border-dashed border-gray-300 dark:border-slate-700 bg-blue-50/50 dark:bg-blue-900/10 cursor-pointer hover:bg-blue-50 transition-colors text-center"
+          >
             <input {...getInputProps()} />
             <UploadCloud className="w-6 h-6 text-blue-500 mx-auto mb-1" />
             <span className="text-xs font-bold text-blue-600">Upload Photos (Batch)</span>
           </div>
 
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="user"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) addFiles(Array.from(e.target.files));
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            className="mx-2 mt-2 py-1.5 px-2.5 rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/70 hover:border-blue-400 text-[11px] font-bold text-gray-700 dark:text-gray-200 flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Camera className="w-3.5 h-3.5 text-blue-500" /> Take Selfie / Photo
+          </button>
+
           <div className="flex-1 overflow-y-auto p-2 space-y-2">
-            {assets.length === 0 && <p className="text-center text-xs text-gray-400 mt-4 font-bold">No photos uploaded yet.</p>}
+            {assets.length === 0 && (
+              <p className="text-center text-xs text-gray-400 mt-4 font-bold">No photos uploaded yet.</p>
+            )}
             {assets.map((asset) => (
               <div
                 key={asset.id}
                 onClick={() => setActiveAssetId(asset.id)}
-                className={`relative flex items-center p-2 rounded-lg cursor-pointer transition-all ${activeAssetId === asset.id ? 'bg-blue-100 dark:bg-slate-800 ring-2 ring-blue-500' : 'hover:bg-gray-50 dark:hover:bg-slate-800/50'}`}
+                className={`relative flex items-center p-2 rounded-lg cursor-pointer transition-all ${
+                  activeAssetId === asset.id
+                    ? 'bg-blue-100 dark:bg-slate-800 ring-2 ring-blue-500'
+                    : 'hover:bg-gray-50 dark:hover:bg-slate-800/50'
+                }`}
               >
-                <img src={asset.processedUrl || asset.originalUrl} className="w-12 h-12 object-cover rounded shadow-sm mr-3" alt="thumb" />
+                <img
+                  src={asset.processedUrl || asset.originalUrl}
+                  className="w-12 h-12 object-cover rounded shadow-sm mr-3 bg-white"
+                  alt="thumb"
+                />
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-bold text-gray-700 dark:text-gray-200 truncate">{asset.name}</p>
-                  <p className="text-[10px] text-gray-500">{asset.processedUrl ? 'Cutout Complete' : 'Original'}</p>
+                  <p className="text-[10px] text-gray-500">
+                    {asset.processedUrl ? 'Cutout Complete' : 'Original'}
+                  </p>
                 </div>
                 <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleDeleteAsset(asset);
@@ -269,6 +427,7 @@ export default function PortraitStudio() {
           </div>
         </div>
 
+        {/* RIGHT COLUMN: Studio Canvas + Controls */}
         <div className="lg:col-span-9 flex flex-col gap-6">
           {!activeAsset ? (
             <div className="flex items-center justify-center h-64 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border-2 border-dashed border-gray-200 dark:border-slate-800 text-gray-400 font-bold">
@@ -276,23 +435,34 @@ export default function PortraitStudio() {
             </div>
           ) : (
             <div className="flex flex-col lg:flex-row gap-6 bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-800">
-              <div className="flex-1 flex flex-col items-center justify-center bg-gray-100 dark:bg-slate-950 rounded-xl overflow-hidden relative min-h-[400px]">
+              <div className="flex-1 flex flex-col items-center justify-center bg-gray-100 dark:bg-slate-950 rounded-xl overflow-hidden relative min-h-[420px] p-4">
                 {isProcessing && (
                   <div className="absolute inset-0 bg-white/90 dark:bg-slate-900/90 z-50 flex flex-col items-center justify-center backdrop-blur-md px-8">
                     <Loader2 className="w-12 h-12 text-blue-600 animate-spin mb-6" />
-                    <span className="font-bold text-blue-600 tracking-wide text-sm uppercase mb-4 text-center">{progressText}</span>
-
+                    <span className="font-bold text-blue-600 tracking-wide text-sm uppercase mb-4 text-center">
+                      {progressText}
+                    </span>
                     <div className="w-full max-w-xs bg-gray-200 dark:bg-slate-700 rounded-full h-2.5 mb-1 overflow-hidden">
-                      <div className="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style={{ width: `${progressPercent}%` }}></div>
+                      <div
+                        className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
+                        style={{ width: `${progressPercent}%` }}
+                      ></div>
                     </div>
-                    {progressPercent > 0 && <span className="text-xs text-gray-500 font-bold">{progressPercent}%</span>}
+                    {progressPercent > 0 && (
+                      <span className="text-xs text-gray-500 font-bold">{progressPercent}%</span>
+                    )}
                   </div>
                 )}
 
                 {!activeAsset.processedUrl ? (
                   <div className="relative w-full h-full flex flex-col items-center justify-center p-6">
-                    <img src={activeAsset.originalUrl} className="max-h-[500px] object-contain opacity-50 blur-sm mb-6" alt="Original" />
+                    <img
+                      src={activeAsset.originalUrl}
+                      className="max-h-[480px] object-contain opacity-50 blur-sm mb-6"
+                      alt="Original"
+                    />
                     <button
+                      type="button"
                       onClick={processActiveImage}
                       disabled={isProcessing}
                       className="absolute z-10 px-8 py-4 bg-blue-600 hover:bg-blue-700 text-white font-black text-lg rounded-full shadow-2xl transition-transform hover:scale-105 flex items-center gap-3"
@@ -300,55 +470,200 @@ export default function PortraitStudio() {
                       <Scissors className="w-6 h-6" /> Remove Background
                     </button>
                   </div>
+                ) : mode === 'passport' ? (
+                  /* True 35x45 mm Passport Live Frame Preview */
+                  <div className="flex flex-col items-center">
+                    <div
+                      className="relative overflow-hidden shadow-2xl border-2 border-gray-300 dark:border-slate-700 rounded-sm"
+                      style={{
+                        width: '260px',
+                        aspectRatio: '35 / 45',
+                        backgroundColor: bgColor === 'transparent' ? '#ffffff' : bgColor
+                      }}
+                    >
+                      <img
+                        src={activeAsset.processedUrl}
+                        alt="Passport Preview"
+                        className="w-full h-full object-cover select-none pointer-events-none"
+                        style={{
+                          transform: `translateY(${photoOffsetY}%) scale(${photoZoom / 100})`,
+                          transformOrigin: 'center center'
+                        }}
+                      />
+                      {showNameDate && (candidateName.trim() || photoDate.trim()) && (
+                        <div className="absolute bottom-0 inset-x-0 bg-white border-t border-gray-300 py-1.5 px-2 text-center leading-tight">
+                          {candidateName.trim() && (
+                            <p className="text-[11px] font-black text-slate-900 uppercase truncate">
+                              {candidateName.trim()}
+                            </p>
+                          )}
+                          {photoDate.trim() && (
+                            <p className="text-[10px] font-bold text-slate-800">{photoDate.trim()}</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-bold text-gray-400 mt-2.5">
+                      Exact 35 × 45 mm Passport Ratio (No Face Stretching)
+                    </span>
+                  </div>
                 ) : (
                   <div
-                    className="relative flex items-center justify-center w-full h-full transition-colors duration-300"
+                    className="relative flex items-center justify-center w-full h-full min-h-[380px] transition-colors duration-300 rounded-lg overflow-hidden"
                     style={{ backgroundColor: bgColor === 'transparent' ? 'transparent' : bgColor }}
                   >
                     {bgColor === 'transparent' && (
                       <div className="absolute inset-0 opacity-20 bg-[url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAAXNSR0IArs4c6QAAACVJREFUKFNjZCASMDKgAoho4M+fP/9x6sQqwCXHqGKUg8jQAAA1qAo0c42n+QAAAABJRU5ErkJggg==')]"></div>
                     )}
-                    <img src={activeAsset.processedUrl} className="max-h-[500px] object-contain relative z-10 drop-shadow-xl" alt="Cutout" />
-
-                    {mode === 'passport' && (
-                      <div className="absolute inset-0 pointer-events-none flex items-center justify-center z-20">
-                        <div className="border-2 border-white/50 border-dashed w-[60%] h-[80%] rounded shadow-[0_0_0_9999px_rgba(0,0,0,0.3)] flex flex-col justify-between items-center py-4">
-                          <div className="w-1/2 h-1/3 border border-red-400/50 rounded-[100%] opacity-50"></div>
-                          <span className="text-white/70 font-bold text-xs">Standard Head Placement</span>
-                        </div>
-                      </div>
-                    )}
+                    <img
+                      src={activeAsset.processedUrl}
+                      className="max-h-[480px] object-contain relative z-10 drop-shadow-xl"
+                      alt="Cutout"
+                    />
                   </div>
                 )}
               </div>
 
-              <div className="w-full lg:w-64 flex flex-col gap-6">
+              {/* Right Controls Panel */}
+              <div className="w-full lg:w-72 flex flex-col gap-5">
                 <div className={!activeAsset.processedUrl ? 'opacity-30 pointer-events-none' : ''}>
-                  <h3 className="text-sm font-black text-gray-500 uppercase tracking-wider mb-3">Background Color</h3>
-                  <div className="flex flex-wrap gap-3">
+                  <h3 className="text-xs font-black text-gray-500 uppercase tracking-wider mb-2.5">
+                    Background Color
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {colors.map((c) => (
                       <button
                         key={c.name}
+                        type="button"
                         title={c.name}
                         onClick={() => setBgColor(c.value)}
-                        className={`w-10 h-10 rounded-full transition-transform ${c.class} ${bgColor === c.value ? 'ring-4 ring-blue-500 scale-110' : 'hover:scale-110 shadow-sm'}`}
+                        className={`w-9 h-9 rounded-full transition-transform ${c.class} ${
+                          bgColor === c.value ? 'ring-4 ring-blue-500 scale-110' : 'hover:scale-110 shadow-sm'
+                        }`}
                       />
                     ))}
+                    <label
+                      title="Pick custom color"
+                      className="w-9 h-9 rounded-full border-2 border-dashed border-gray-400 flex items-center justify-center text-[10px] font-bold text-gray-500 cursor-pointer hover:border-blue-500"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={bgColor === 'transparent' ? '#ffffff' : bgColor}
+                        onChange={(e) => setBgColor(e.target.value)}
+                        className="sr-only"
+                      />
+                    </label>
                   </div>
                 </div>
 
-                <div className={`pt-4 border-t border-gray-200 dark:border-slate-700 flex flex-col gap-3 ${!activeAsset.processedUrl ? 'opacity-30 pointer-events-none' : ''}`}>
-                  <button
-                    onClick={handleDownloadImage}
-                    className="w-full py-3 bg-gray-900 dark:bg-white dark:text-gray-900 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:opacity-90"
+                {/* Passport Framing + Optional NEET/SSC Name & Date Strip */}
+                {mode === 'passport' && (
+                  <div
+                    className={`space-y-3 pt-3 border-t border-gray-200 dark:border-slate-700 ${
+                      !activeAsset.processedUrl ? 'opacity-30 pointer-events-none' : ''
+                    }`}
                   >
-                    <Download className="w-5 h-5" /> Save Digital
-                  </button>
+                    <div className="space-y-2">
+                      <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                        <span className="flex items-center gap-1">
+                          <ZoomIn className="w-3.5 h-3.5 text-blue-500" /> Framing Zoom
+                        </span>
+                        <span>{photoZoom}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="85"
+                        max="160"
+                        value={photoZoom}
+                        onChange={(e) => setPhotoZoom(Number(e.target.value))}
+                        className="w-full h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg accent-blue-600 cursor-pointer"
+                      />
+                      <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                        <span>Head Position (Up / Down)</span>
+                        <span>{photoOffsetY > 0 ? `+${photoOffsetY}%` : `${photoOffsetY}%`}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="-25"
+                        max="25"
+                        value={photoOffsetY}
+                        onChange={(e) => setPhotoOffsetY(Number(e.target.value))}
+                        className="w-full h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg accent-blue-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800/50 space-y-2">
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="text-xs font-bold text-blue-800 dark:text-blue-300 flex items-center gap-1.5">
+                          <Type className="w-3.5 h-3.5" /> Name &amp; Date Strip (NEET/SSC)
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={showNameDate}
+                          onChange={(e) => setShowNameDate(e.target.checked)}
+                          className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
+                        />
+                      </label>
+                      {showNameDate && (
+                        <div className="space-y-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={candidateName}
+                            onChange={(e) => setCandidateName(e.target.value)}
+                            placeholder="Candidate Full Name"
+                            className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                          />
+                          <input
+                            type="text"
+                            value={photoDate}
+                            onChange={(e) => setPhotoDate(e.target.value)}
+                            placeholder="DD-MM-YYYY"
+                            className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Export & Print Controls */}
+                <div
+                  className={`pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col gap-2.5 ${
+                    !activeAsset.processedUrl ? 'opacity-30 pointer-events-none' : ''
+                  }`}
+                >
+                  <div className="flex items-center bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                    <input
+                      type="text"
+                      value={outputName}
+                      onChange={(e) => setOutputName(e.target.value)}
+                      placeholder={mode === 'passport' ? 'PrepPrint_Passport' : 'PrepPrint_Cutout'}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadImage('jpg')}
+                      className="py-2.5 bg-gray-900 dark:bg-white dark:text-gray-900 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:opacity-90"
+                    >
+                      <Download className="w-4 h-4" /> Save JPG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadImage('png')}
+                      className="py-2.5 bg-gray-100 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-800 dark:text-gray-200 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-gray-200 dark:hover:bg-slate-700"
+                    >
+                      <Download className="w-4 h-4" /> Save PNG
+                    </button>
+                  </div>
 
                   {mode === 'passport' && (
                     <>
-                      <div>
-                        <label className="block text-xs font-black text-gray-500 uppercase tracking-wider mb-1.5">
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-black text-gray-500 uppercase tracking-wider mb-1">
                           Print Paper Size
                         </label>
                         <select
@@ -357,13 +672,16 @@ export default function PortraitStudio() {
                           className="w-full px-3 py-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
                         >
                           {SHEET_SIZES.map((s) => (
-                            <option key={s.value} value={s.value}>{s.label}</option>
+                            <option key={s.value} value={s.value}>
+                              {s.label}
+                            </option>
                           ))}
                         </select>
                       </div>
                       <button
+                        type="button"
                         onClick={handleDownloadSheet}
-                        className="w-full py-3 bg-green-600 text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
+                        className="w-full py-3 bg-green-600 text-white text-sm font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
                       >
                         <Printer className="w-5 h-5" /> Export {paperSize.toUpperCase()} Sheet
                       </button>

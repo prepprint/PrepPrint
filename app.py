@@ -758,6 +758,8 @@ def scan_generate_id_layout():
     try:
         grid_format = request.form.get('grid_format', '1x2')
         paper_size = request.form.get('paper_size', 'a4')
+        card_size_mode = request.form.get('card_size_mode', 'fit').strip().lower()
+        cut_guides = request.form.get('cut_guides', 'solid').strip().lower()
         page_w, page_h = get_paper_dimensions(paper_size, 'portrait')
 
         try:
@@ -769,9 +771,27 @@ def scan_generate_id_layout():
 
         total_slots = cols * rows
         margin = 20
-        gap = 12
-        cell_w = (page_w - (2 * margin) - ((cols - 1) * gap)) / cols
-        cell_h = (page_h - (2 * margin) - ((rows - 1) * gap)) / rows
+        gap = 18 if card_size_mode == 'cr80' else 12
+        avail_w = page_w - (2 * margin)
+        avail_h = page_h - (2 * margin)
+
+        if card_size_mode == 'cr80':
+            # Exact ISO/IEC 7810 ID-1 (CR80: 85.6 x 54.0 mm) in PDF points
+            base_w, base_h = 242.65, 153.07
+            max_w = (avail_w - ((cols - 1) * gap)) / cols
+            max_h = (avail_h - ((rows - 1) * gap)) / rows
+            fit_scale = min(1.0, max_w / base_w, max_h / base_h)
+            cell_w = base_w * fit_scale
+            cell_h = base_h * fit_scale
+            block_w = cols * cell_w + (cols - 1) * gap
+            block_h = rows * cell_h + (rows - 1) * gap
+            start_x = margin + (avail_w - block_w) / 2.0
+            start_y = margin + min(40.0, (avail_h - block_h) / 2.0)
+        else:
+            cell_w = (avail_w - ((cols - 1) * gap)) / cols
+            cell_h = (avail_h - ((rows - 1) * gap)) / rows
+            start_x = margin
+            start_y = margin
 
         out_doc = fitz.open()
         page = out_doc.new_page(width=page_w, height=page_h)
@@ -790,8 +810,8 @@ def scan_generate_id_layout():
             placed_any = True
             r = idx // cols
             c = idx % cols
-            x0 = margin + c * (cell_w + gap)
-            y0 = margin + r * (cell_h + gap)
+            x0 = start_x + c * (cell_w + gap)
+            y0 = start_y + r * (cell_h + gap)
             cell_rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
 
             safe_name = secure_filename(uploaded.filename or '').lower()
@@ -819,7 +839,10 @@ def scan_generate_id_layout():
             else:
                 page.insert_image(cell_rect, stream=file_bytes, keep_proportion=True)
 
-            page.draw_rect(cell_rect, color=(0.85, 0.85, 0.85), width=0.5)
+            if cut_guides == 'dashed':
+                page.draw_rect(cell_rect, color=(0.55, 0.55, 0.55), width=0.6, dashes="[4 3]")
+            elif cut_guides == 'solid':
+                page.draw_rect(cell_rect, color=(0.75, 0.75, 0.75), width=0.5)
 
         if not placed_any:
             out_doc.close()
