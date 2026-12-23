@@ -1,11 +1,31 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers, ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check } from 'lucide-react';
+import {
+  UploadCloud,
+  FileText,
+  X,
+  Loader2,
+  CheckCircle,
+  AlertCircle,
+  Layers,
+  ChevronUp,
+  ChevronDown,
+  Eye,
+  Trash2,
+  Scissors,
+  Zap,
+  Pencil,
+  Check,
+  SlidersHorizontal,
+  Plus,
+} from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
   1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2],
   6: [3, 2], 8: [4, 2], 9: [3, 3], 12: [4, 3], 16: [4, 4]
 };
+
+const NUP_OPTIONS = [1, 2, 3, 4, 6, 8, 9, 12, 16];
 
 const PAPER_SIZES = {
   a4: { label: 'A4', desc: 'A4 (210 × 297 mm)', w: 595.28, h: 841.89 },
@@ -68,6 +88,7 @@ export function FileUpload() {
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
+  const [showFineTune, setShowFineTune] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
@@ -212,7 +233,7 @@ export function FileUpload() {
     canvas.addEventListener('touchmove', handleMouseMove, { passive: true });
 
     const gameLoop = () => {
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#0B0C0E';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       splats.forEach((s, idx) => { s.update(); s.draw(); if (s.alpha <= 0) splats.splice(idx, 1); });
       if (Math.random() < 0.025 && items.length < 4) items.push(new TargetItem());
@@ -275,13 +296,16 @@ export function FileUpload() {
     const newFiles = acceptedFiles.map(file => {
       const id = Math.random().toString(36).substring(7);
       generateThumbnails(file, id);
-      return { id, file, customName: '', status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
+      return { id, file, customName: '', status: 'idle', progress: 0, statusText: 'Ready' };
     });
     setFiles(prev => [...prev, ...newFiles].slice(0, 25));
   }, [pdfJsLoaded]);
 
-  const { getRootProps, getInputProps } = useDropzone({
-    onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    accept: { 'application/pdf': ['.pdf'] },
+    maxFiles: 25,
+    disabled: isGlobalProcessing || !pdfJsLoaded
   });
 
   const startRenaming = (fileItem) => {
@@ -294,7 +318,6 @@ export function FileUpload() {
     setFiles(prev => prev.map(f => {
       if (f.id !== fileId) return f;
       const origBase = stripPdfExt(f.file.name);
-      // Empty input resets back to default PrepPrint_ naming
       const nextCustom = !cleaned || cleaned === `PrepPrint_${origBase}` ? '' : cleaned;
       return { ...f, customName: nextCustom };
     }));
@@ -517,11 +540,11 @@ export function FileUpload() {
   const [previewRows, previewCols] = resolveGridDimensions(
     nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, activeAspect.w, activeAspect.h
   );
-  const previewScale = 110 / Math.max(sheetW, sheetH);
+  const previewScale = 148 / Math.max(sheetW, sheetH);
   const previewWidthPx = Math.round(sheetW * previewScale);
   const previewHeightPx = Math.round(sheetH * previewScale);
-  const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
-  const previewGapPx = Math.round(slideGap / 3);
+  const previewMarginPx = Math.max(2, Math.round(pageMargin / 3.5));
+  const previewGapPx = Math.round(slideGap / 2.5);
 
   const totalKeptPages = files.reduce((sum, f) => {
     const pages = pageMaps[f.id];
@@ -530,450 +553,755 @@ export function FileUpload() {
   }, 0);
   const estimatedSheets = totalKeptPages > 0 ? Math.ceil(totalKeptPages / nUp) : 0;
 
+  const primaryCtaLabel = allCompleted
+    ? 'Re-Build with Current Settings'
+    : isMerging && files.length > 1
+      ? 'Merge & Build Print PDF'
+      : invertColors
+        ? 'Invert & Build Documents'
+        : 'Build Print Documents';
+
   return (
-    <div className="w-full max-w-5xl mx-auto mt-8 px-4">
-      {/* Row 1: Core Print Controls */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Watermark Text</label>
-          <input
-            type="text" value={watermark} onChange={(e) => setWatermark(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Paper Size</label>
-          <select
-            value={paperSize} onChange={(e) => setPaperSize(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
-          >
-            {Object.entries(PAPER_SIZES).map(([key, info]) => (
-              <option key={key} value={key}>{info.desc}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slides per Page</label>
-          <select
-            value={nUp} onChange={(e) => setNUp(parseInt(e.target.value))} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
-          >
-            <option value="1">1 Slide per page</option>
-            <option value="2">2 Slides per page</option>
-            <option value="3">3 Slides (Notes Setup)</option>
-            <option value="4">4 Slides per page</option>
-            <option value="6">6 Slides per page</option>
-            <option value="8">8 Slides per page</option>
-            <option value="9">9 Slides per page</option>
-            <option value="12">12 Slides per page</option>
-            <option value="16">16 Slides per page</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Page Orientation</label>
-          <select
-            value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
-          >
-            <option value="portrait">Portrait (Vertical)</option>
-            <option value="landscape">Landscape (Wide)</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
-          <div
-            onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
-            className={`w-full flex items-center justify-between px-3 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
-          >
-            <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
-            <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
-              {invertColors && <div className="w-2 h-2 rounded-full bg-blue-600" />}
+    <div className="w-full">
+      {/* 2-Column Studio Workbench: Documents Left, Sticky Print Inspector Right */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+        {/* LEFT COLUMN: Dropzone + File Queue + Primary Build Bar */}
+        <div className="lg:col-span-7 space-y-4">
+          {!pdfJsLoaded ? (
+            <div className="min-h-[240px] rounded-2xl border border-paper-200 dark:border-studio-800 bg-white dark:bg-studio-900 flex flex-col items-center justify-center p-8 shadow-studio-sm">
+              <Loader2 className="w-6 h-6 animate-spin text-brand-600 dark:text-blue-400 mb-3" />
+              <span className="text-sm font-semibold text-ink dark:text-ink-dark">Initializing document engine…</span>
+              <span className="text-xs text-ink-muted dark:text-ink-darkMuted mt-1">Preparing local PDF previewer</span>
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Row 2: Customizable Margins, Slide Gap, Spiral Binding & Outline Color */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Spiral Binding Margin</label>
-          <select
-            value={gutterMargin} onChange={(e) => setGutterMargin(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer text-sm"
-          >
-            <option value="none">None (Full Width)</option>
-            <option value="left">Left Spiral Margin</option>
-            <option value="alternating">Alternating (Double-Sided)</option>
-          </select>
-        </div>
-
-        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
-          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-            <span>Page Margins</span>
-            <span className="text-blue-600 dark:text-blue-400 font-bold">{pageMargin} pt</span>
-          </div>
-          <input
-            type="range" min="0" max="40" step="2" value={pageMargin}
-            disabled={isGlobalProcessing}
-            onChange={(e) => setPageMargin(Number(e.target.value))}
-            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-          />
-          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
-            <span>0 pt (Edge)</span>
-            <span>40 pt (Wide)</span>
-          </div>
-        </div>
-
-        <div className={`p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 ${nUp === 1 ? 'opacity-50' : ''}`}>
-          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-            <span>Gap Between Slides</span>
-            <span className="text-blue-600 dark:text-blue-400 font-bold">{slideGap} pt</span>
-          </div>
-          <input
-            type="range" min="0" max="30" step="2" value={slideGap}
-            disabled={isGlobalProcessing || nUp === 1}
-            onChange={(e) => setSlideGap(Number(e.target.value))}
-            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
-          />
-          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
-            <span>0 pt (Touch)</span>
-            <span>30 pt (Spaced)</span>
-          </div>
-        </div>
-
-        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">Slide Outline</span>
-            <button
-              type="button"
-              disabled={isGlobalProcessing}
-              onClick={() => setShowOutline(!showOutline)}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
-            >
-              {showOutline ? 'ON' : 'OFF'}
-            </button>
-          </div>
-          <div className={`flex items-center justify-between gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
-            <div className="flex items-center gap-1.5">
-              {OUTLINE_PRESETS.map(preset => (
-                <button
-                  key={preset.value}
-                  type="button"
-                  title={preset.label}
-                  disabled={isGlobalProcessing}
-                  onClick={() => setOutlineColor(preset.value)}
-                  className={`w-5 h-5 rounded-full border-2 border-gray-400 dark:border-gray-500 transition-transform ${outlineColor.toLowerCase() === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
-                  style={{ backgroundColor: preset.value }}
-                />
-              ))}
-            </div>
-            <label className="flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:border-blue-500">
-              <span className="w-3 h-3 rounded-full border border-gray-400 inline-block" style={{ backgroundColor: outlineColor }} />
-              <span>Custom</span>
-              <input
-                type="color"
-                value={outlineColor}
-                disabled={isGlobalProcessing}
-                onChange={(e) => setOutlineColor(e.target.value)}
-                className="sr-only"
-              />
-            </label>
-          </div>
-        </div>
-      </div>
-
-      {/* Live Print Sheet Preview */}
-      <div className="mb-6 p-4 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-gray-200 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="min-w-0 text-center sm:text-left">
-            <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center justify-center sm:justify-start gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
-            </h4>
-            <p className="text-[11px] text-gray-400 mt-0.5">
-              <span className="font-bold text-gray-600 dark:text-slate-300">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-500">{nUp}-Up</span>
-              {hasGridFlip && ` (${previewCols}×${previewRows}${gridLayout === 'auto' ? ' Auto-Fit' : ''})`}
-              {` · ${pageMargin}pt margin`}
-              {nUp > 1 && ` · ${slideGap}pt gap`}
-              {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
-              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
-            </p>
-            {totalKeptPages > 0 && (
-              <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                {totalKeptPages} page{totalKeptPages === 1 ? '' : 's'} ➔ {estimatedSheets} print sheet{estimatedSheets === 1 ? '' : 's'}
-                {totalKeptPages > estimatedSheets && ` (saves ${totalKeptPages - estimatedSheets} sheets!)`}
-              </p>
-            )}
-            {hasGridFlip && (
-              <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
-                <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('auto')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'auto'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  Auto (Best Fit)
-                </button>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('vertical')}
-                  title={`${baseCols} across × ${baseRows} down`}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'vertical'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  {baseCols} × {baseRows}
-                </button>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('horizontal')}
-                  title={`${baseRows} across × ${baseCols} down`}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'horizontal'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  {baseRows} × {baseCols}
-                </button>
-              </div>
-            )}
-          </div>
-          <div
-            className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden"
-            style={{
-              width: `${previewWidthPx}px`,
-              height: `${previewHeightPx}px`,
-              paddingTop: `${previewMarginPx}px`,
-              paddingBottom: `${previewMarginPx}px`,
-              paddingRight: `${previewMarginPx}px`,
-              paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? `${previewMarginPx + 8}px` : `${previewMarginPx}px`
-            }}
-          >
-            {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
-              <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 dark:border-slate-800 flex flex-col justify-around py-1">
-                {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 dark:bg-slate-700 mx-auto" />)}
-              </div>
-            )}
+          ) : !hasFiles ? (
             <div
-              className="w-full h-full grid transition-all duration-200"
+              {...getRootProps()}
+              className={`group relative min-h-[280px] sm:min-h-[340px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center p-6 sm:p-10 cursor-pointer transition-all duration-150 ${
+                isGlobalProcessing
+                  ? 'opacity-50 pointer-events-none border-paper-300 dark:border-studio-700'
+                  : isDragActive
+                    ? 'border-brand-600 dark:border-blue-400 bg-brand-50/70 dark:bg-blue-950/30 scale-[0.995]'
+                    : 'border-paper-300 dark:border-studio-700 bg-white dark:bg-studio-900 hover:border-brand-600/60 dark:hover:border-blue-400/60 hover:bg-paper-50/50 dark:hover:bg-studio-850/60 shadow-studio-sm'
+              }`}
+            >
+              <input {...getInputProps()} />
+              <div className="w-14 h-14 rounded-2xl bg-paper-100 dark:bg-studio-850 border border-paper-200 dark:border-studio-700 flex items-center justify-center mb-4 group-hover:scale-105 group-hover:border-brand-600/40 dark:group-hover:border-blue-400/40 transition-all">
+                <UploadCloud className="w-6 h-6 text-brand-600 dark:text-blue-400" strokeWidth={2} />
+              </div>
+              <p className="text-base sm:text-lg font-bold tracking-[-0.02em] text-ink dark:text-ink-dark text-center">
+                {isDragActive ? 'Release to add your PDFs' : 'Drop lecture PDFs here, or click to browse'}
+              </p>
+              <p className="text-xs sm:text-[13px] text-ink-muted dark:text-ink-darkMuted mt-1.5 text-center max-w-sm">
+                Upload up to 25 PDFs at once. Slice unwanted pages, rename outputs, or merge chapters before printing.
+              </p>
+              <div className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-ink dark:bg-ink-dark text-white dark:text-studio-950 text-xs font-bold tracking-tight shadow-studio-sm group-hover:opacity-90 transition-opacity">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Select PDF Files</span>
+              </div>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-[11px] text-ink-muted/80 dark:text-ink-darkMuted/80">
+                <span>PDF only</span>
+                <span>·</span>
+                <span>Up to 25 files</span>
+                <span>·</span>
+                <span>Auto-deleted after download</span>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white dark:bg-studio-900 border border-paper-200 dark:border-studio-800 shadow-studio-sm overflow-hidden">
+              {/* Queue Header Bar */}
+              <div className="px-4 py-3 border-b border-paper-200 dark:border-studio-800 bg-paper-50/70 dark:bg-studio-850/60 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-xs font-bold uppercase tracking-wider text-ink dark:text-ink-dark">
+                    Print Queue
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-md bg-paper-100 dark:bg-studio-800 text-ink-muted dark:text-ink-darkMuted tnum">
+                    {files.length}/25
+                  </span>
+                  {totalKeptPages > 0 && (
+                    <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 tnum">
+                      {totalKeptPages}p → {estimatedSheets} sheet{estimatedSheets === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </div>
+
+                {files.length < 25 && (
+                  <div
+                    {...getRootProps()}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-dashed border-paper-300 dark:border-studio-700 bg-white dark:bg-studio-900 hover:border-brand-600 dark:hover:border-blue-400 text-xs font-semibold text-ink dark:text-ink-dark cursor-pointer transition-colors ${
+                      isGlobalProcessing ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                  >
+                    <input {...getInputProps()} />
+                    <Plus className="w-3.5 h-3.5 text-brand-600 dark:text-blue-400" />
+                    <span>Add PDFs</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 space-y-3">
+                {/* Multi-file Merge Bar */}
+                {files.length > 1 && (
+                  <div className="p-3 rounded-xl bg-brand-50/60 dark:bg-blue-950/25 border border-brand-100 dark:border-blue-900/50 space-y-2.5">
+                    <label
+                      htmlFor="mergeToggle"
+                      className="flex items-center gap-2.5 text-sm font-semibold text-ink dark:text-ink-dark cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        id="mergeToggle"
+                        checked={isMerging}
+                        onChange={(e) => setIsMerging(e.target.checked)}
+                        disabled={isGlobalProcessing}
+                        className="w-4 h-4 rounded accent-brand-600 cursor-pointer"
+                      />
+                      <Layers className="w-4 h-4 text-brand-600 dark:text-blue-400 shrink-0" />
+                      <span>Merge all {files.length} files into a single PDF</span>
+                    </label>
+                    {isMerging && (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 pl-6">
+                        <span className="text-xs font-medium text-ink-muted dark:text-ink-darkMuted shrink-0">
+                          Output filename:
+                        </span>
+                        <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-studio-900 border border-paper-300 dark:border-studio-700 rounded-lg overflow-hidden focus-within:border-brand-600 dark:focus-within:border-blue-400">
+                          <input
+                            type="text"
+                            value={mergedFilename}
+                            onChange={(e) => setMergedFilename(e.target.value)}
+                            disabled={isGlobalProcessing}
+                            placeholder="PrepPrint_Merged"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-ink dark:text-ink-dark outline-none"
+                          />
+                          <span className="px-2 py-1.5 font-mono text-[11px] font-semibold bg-paper-100 dark:bg-studio-850 text-ink-muted dark:text-ink-darkMuted border-l border-paper-200 dark:border-studio-800 select-none">
+                            .pdf
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* File Items */}
+                <div className="space-y-2">
+                  {files.map((f, index) => {
+                    const pagesData = pageMaps[f.id] || [];
+                    const excludedCount = pagesData.filter(p => !p.keep).length;
+                    const isEditingThis = editingFileId === f.id;
+                    const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
+
+                    return (
+                      <div
+                        key={f.id}
+                        className="p-3 rounded-xl border border-paper-200/90 dark:border-studio-800 bg-paper-50/60 dark:bg-studio-850/40 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 overflow-hidden flex-1 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                                f.status === 'success'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400'
+                                  : f.status === 'error'
+                                    ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-600 dark:text-red-400'
+                                    : 'bg-white dark:bg-studio-900 border-paper-200 dark:border-studio-800 text-brand-600 dark:text-blue-400'
+                              }`}
+                            >
+                              <FileText className="w-4 h-4" />
+                            </div>
+                            <div className="flex flex-col min-w-0 flex-1">
+                              {isEditingThis ? (
+                                <div className="flex items-center gap-1.5">
+                                  <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-studio-900 border border-brand-600 dark:border-blue-400 rounded-lg overflow-hidden">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={editingName}
+                                      onChange={(e) => setEditingName(e.target.value)}
+                                      onBlur={() => commitRename(f.id)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') commitRename(f.id);
+                                        if (e.key === 'Escape') cancelRename();
+                                      }}
+                                      placeholder={`PrepPrint_${stripPdfExt(f.file.name)}`}
+                                      className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold bg-transparent text-ink dark:text-ink-dark outline-none"
+                                    />
+                                    <span className="px-2 py-1 font-mono text-[11px] font-semibold bg-paper-100 dark:bg-studio-850 text-ink-muted dark:text-ink-darkMuted border-l border-paper-200 dark:border-studio-800 select-none">
+                                      .pdf
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => commitRename(f.id)}
+                                    title="Save name"
+                                    className="p-1.5 rounded-lg bg-brand-600 text-white hover:bg-brand-700"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
+                                    title="Click to rename output file"
+                                    className="text-[13.5px] font-semibold text-ink dark:text-ink-dark truncate cursor-pointer hover:text-brand-600 dark:hover:text-blue-400 transition-colors"
+                                  >
+                                    <span className="font-mono text-xs mr-1.5 text-ink-muted dark:text-ink-darkMuted">
+                                      {String(index + 1).padStart(2, '0')}
+                                    </span>
+                                    {displayName}
+                                  </span>
+                                  {f.customName && (
+                                    <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-brand-50 dark:bg-blue-950/60 text-brand-600 dark:text-blue-400 shrink-0">
+                                      Renamed
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {pagesData.length > 0 && (
+                                <span className="font-mono text-[11px] text-ink-muted dark:text-ink-darkMuted mt-0.5 tnum">
+                                  {pagesData.length} pages
+                                  {excludedCount > 0 && (
+                                    <span className="text-amber-600 dark:text-amber-400">
+                                      {' '}· {excludedCount} sliced out
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            {f.status !== 'processing' && !isGlobalProcessing && (
+                              <>
+                                {!isEditingThis && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startRenaming(f)}
+                                    title="Rename output file"
+                                    className="p-1.5 rounded-lg text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark hover:bg-paper-100 dark:hover:bg-studio-800 transition-colors"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveModalFile(f)}
+                                  title="Slice & Pick Pages"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-ink-muted dark:text-ink-darkMuted hover:text-brand-600 dark:hover:text-blue-400 hover:bg-brand-50/70 dark:hover:bg-blue-950/40 transition-colors"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Pages</span>
+                                </button>
+                                {files.length > 1 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => moveFile(index, 'up')}
+                                      disabled={index === 0}
+                                      title="Move up"
+                                      className="p-1 rounded-lg text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark disabled:opacity-25"
+                                    >
+                                      <ChevronUp className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => moveFile(index, 'down')}
+                                      disabled={index === files.length - 1}
+                                      title="Move down"
+                                      className="p-1 rounded-lg text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark disabled:opacity-25"
+                                    >
+                                      <ChevronDown className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => removeFile(f.id)}
+                                  title="Remove file"
+                                  className="p-1.5 rounded-lg text-ink-muted dark:text-ink-darkMuted hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                            {f.status === 'processing' && <Loader2 className="w-4 h-4 text-brand-600 dark:text-blue-400 animate-spin" />}
+                            {f.status === 'success' && <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+                            {f.status === 'error' && <AlertCircle className="w-4 h-4 text-red-500" />}
+                          </div>
+                        </div>
+
+                        {f.status !== 'idle' && (
+                          <div className="mt-2.5">
+                            <div className="flex justify-between text-[11px] mb-1 text-ink-muted dark:text-ink-darkMuted font-mono tnum">
+                              <span className={f.status === 'error' ? 'text-red-600 dark:text-red-400 font-semibold font-sans' : ''}>
+                                {f.statusText}
+                              </span>
+                              <span>{f.progress}%</span>
+                            </div>
+                            <div className="w-full bg-paper-200 dark:bg-studio-800 rounded-full h-1.5 overflow-hidden">
+                              <div
+                                className={`h-1.5 rounded-full transition-all duration-300 ${
+                                  f.status === 'error'
+                                    ? 'bg-red-500'
+                                    : f.status === 'success'
+                                      ? 'bg-emerald-500'
+                                      : 'bg-brand-600 dark:bg-blue-500'
+                                }`}
+                                style={{ width: `${f.progress}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Primary Build Action Bar */}
+                <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleProcessAll}
+                    disabled={isGlobalProcessing || files.length === 0}
+                    className="flex-1 py-3 px-5 font-bold text-sm tracking-[-0.01em] rounded-xl transition-all bg-brand-600 hover:bg-brand-700 text-white shadow-studio-sm active:scale-[0.99] disabled:opacity-50"
+                  >
+                    {primaryCtaLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearQueue}
+                    disabled={isGlobalProcessing || files.length === 0}
+                    className="sm:w-auto px-4 py-3 font-semibold text-sm rounded-xl transition-all border border-paper-200 dark:border-studio-700 bg-white dark:bg-studio-900 text-ink-muted dark:text-ink-darkMuted hover:text-red-600 dark:hover:text-red-400 hover:border-red-300 dark:hover:border-red-800 hover:bg-red-50/50 dark:hover:bg-red-950/20 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Clear</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT COLUMN: Sticky Print Sheet Preview + Essential Controls + Collapsible Fine-Tuning */}
+        <aside className="lg:col-span-5 lg:sticky lg:top-20 rounded-2xl bg-white dark:bg-studio-900 border border-paper-200 dark:border-studio-800 shadow-studio-sm overflow-hidden">
+          {/* Live Paper Preview Stage */}
+          <div className="p-4 sm:p-5 bg-studio-grid border-b border-paper-200 dark:border-studio-800 flex flex-col items-center">
+            <div className="w-full flex items-center justify-between mb-3">
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-ink-muted dark:text-ink-darkMuted">
+                Live Sheet Preview
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-ink dark:text-ink-dark bg-white/90 dark:bg-studio-900/90 px-2 py-0.5 rounded-md border border-paper-200 dark:border-studio-800 tnum">
+                {selectedPaper.label} · {nUp}-Up
+                {hasGridFlip ? ` (${previewCols}×${previewRows})` : ''}
+              </span>
+            </div>
+
+            <div
+              className="bg-white dark:bg-studio-950 border border-paper-300 dark:border-studio-700 shadow-studio-md rounded-sm transition-all duration-200 flex items-center justify-center relative overflow-hidden"
               style={{
-                gap: nUp === 1 ? '0px' : `${previewGapPx}px`,
-                gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
-                gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
+                width: `${previewWidthPx}px`,
+                height: `${previewHeightPx}px`,
+                paddingTop: `${previewMarginPx}px`,
+                paddingBottom: `${previewMarginPx}px`,
+                paddingRight: `${previewMarginPx}px`,
+                paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? `${previewMarginPx + 10}px` : `${previewMarginPx}px`
               }}
             >
-              {[...Array(nUp)].map((_, idx) => (
-                <div
-                  key={idx}
-                  className="bg-blue-500/15 dark:bg-blue-500/10 rounded-[2px] flex items-center justify-center relative"
-                  style={{
-                    border: showOutline ? `1.5px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
-                  }}
-                >
-                  <span className="text-[8px] font-black text-blue-600/70 dark:text-blue-400/70">{idx + 1}</span>
+              {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
+                <div className="absolute left-1.5 top-0 bottom-0 w-1.5 border-r border-dashed border-paper-300 dark:border-studio-700 flex flex-col justify-around py-1.5">
+                  {[...Array(7)].map((_, i) => (
+                    <div key={i} className="w-1 h-1 rounded-full bg-paper-300 dark:bg-studio-700 mx-auto" />
+                  ))}
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {!pdfJsLoaded ? (
-        <div className="h-40 border-2 border-dashed border-gray-200 rounded-xl flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-800/10">
-          <Loader2 className="w-6 h-6 animate-spin text-blue-500 mr-2" />
-          <span className="text-sm font-medium text-gray-500">Initializing document workspace...</span>
-        </div>
-      ) : files.length < 25 && (
-        <div {...getRootProps()} className={`h-40 border-2 border-dashed rounded-xl flex flex-col items-center justify-center p-6 cursor-pointer mb-6 transition-all ${isGlobalProcessing ? "opacity-50 pointer-events-none" : "border-gray-300 dark:border-gray-700 hover:border-blue-500 hover:bg-gray-50 dark:hover:bg-gray-800/50"}`}>
-          <input {...getInputProps()} />
-          <UploadCloud className="w-10 h-10 mb-3 text-gray-400" />
-          <p className="font-medium text-gray-700 dark:text-gray-200 text-center">Drag up to 25 PDFs here</p>
-        </div>
-      )}
-
-      {hasFiles && (
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm transition-colors">
-          {files.length > 1 && (
-            <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 space-y-2.5">
-              <div className="flex items-center">
-                <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
-                <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
+              )}
+              <div
+                className="w-full h-full grid transition-all duration-200"
+                style={{
+                  gap: nUp === 1 ? '0px' : `${previewGapPx}px`,
+                  gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
+                  gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
+                }}
+              >
+                {[...Array(nUp)].map((_, idx) => (
+                  <div
+                    key={idx}
+                    className={`rounded-[2px] flex items-center justify-center relative ${
+                      invertColors
+                        ? 'bg-paper-100/90 dark:bg-studio-850/80'
+                        : 'bg-studio-900/85 dark:bg-studio-800'
+                    }`}
+                    style={{
+                      border: showOutline ? `1.5px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.45)'
+                    }}
+                  >
+                    <span
+                      className={`font-mono text-[9px] font-bold ${
+                        invertColors
+                          ? 'text-brand-600/80 dark:text-blue-400/80'
+                          : 'text-white/80'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                  </div>
+                ))}
               </div>
-              {isMerging && (
-                <div className="flex items-center gap-2 pl-7">
-                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 flex-shrink-0">Output Name:</span>
-                  <div className="flex-1 flex items-center max-w-sm bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+            </div>
+
+            {/* Grid Flip Selector (only when rows !== cols) */}
+            {hasGridFlip && (
+              <div className="mt-3.5 inline-flex items-center p-0.5 rounded-lg bg-white/95 dark:bg-studio-900/95 border border-paper-200 dark:border-studio-800 shadow-studio-sm">
+                {[
+                  { id: 'auto', label: 'Auto Fit' },
+                  { id: 'vertical', label: `${baseCols}×${baseRows}` },
+                  { id: 'horizontal', label: `${baseRows}×${baseCols}` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setGridLayout(opt.id)}
+                    className={`px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-all disabled:opacity-50 ${
+                      gridLayout === opt.id
+                        ? 'bg-ink dark:bg-ink-dark text-white dark:text-studio-950'
+                        : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {totalKeptPages > 0 && totalKeptPages > estimatedSheets && (
+              <p className="mt-2.5 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tnum">
+                Saves {totalKeptPages - estimatedSheets} print sheet{totalKeptPages - estimatedSheets === 1 ? '' : 's'} ({totalKeptPages}p → {estimatedSheets})
+              </p>
+            )}
+          </div>
+
+          {/* Essential Controls */}
+          <div className="p-4 sm:p-5 space-y-4">
+            {/* 1. Color Processing Segmented Toggle */}
+            <div>
+              <label className="block text-xs font-semibold text-ink-muted dark:text-ink-darkMuted mb-1.5">
+                Ink &amp; Color Mode
+              </label>
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-paper-100 dark:bg-studio-950 border border-paper-200/80 dark:border-studio-800">
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setInvertColors(true)}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                    invertColors
+                      ? 'bg-white dark:bg-studio-850 text-brand-600 dark:text-blue-400 shadow-studio-sm border border-paper-200/90 dark:border-studio-700'
+                      : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark border border-transparent'
+                  }`}
+                >
+                  Dark → Light Ink Saver
+                </button>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setInvertColors(false)}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                    !invertColors
+                      ? 'bg-white dark:bg-studio-850 text-ink dark:text-ink-dark shadow-studio-sm border border-paper-200/90 dark:border-studio-700'
+                      : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark border border-transparent'
+                  }`}
+                >
+                  Original Colors
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Slides per Sheet (1-Click Tactile Grid) */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-ink-muted dark:text-ink-darkMuted">
+                  Slides per Sheet
+                </label>
+                <span className="font-mono text-[11px] font-medium text-ink-muted dark:text-ink-darkMuted tnum">
+                  {nUp === 1 ? 'Full page' : `${nUp} slides / sheet`}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
+                {NUP_OPTIONS.map((num) => (
+                  <button
+                    key={num}
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setNUp(num)}
+                    className={`py-2 rounded-lg font-mono text-xs font-bold border transition-all active:scale-[0.96] disabled:opacity-50 tnum ${
+                      nUp === num
+                        ? 'bg-brand-600 text-white border-brand-600 shadow-studio-sm'
+                        : 'bg-paper-50 dark:bg-studio-950 text-ink dark:text-ink-dark border-paper-200 dark:border-studio-800 hover:border-paper-300 dark:hover:border-studio-700'
+                    }`}
+                  >
+                    {num}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Orientation & Paper Size */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted dark:text-ink-darkMuted mb-1.5">
+                  Orientation
+                </label>
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-paper-100 dark:bg-studio-950 border border-paper-200/80 dark:border-studio-800">
+                  <button
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setOrientation('portrait')}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      orientation === 'portrait'
+                        ? 'bg-white dark:bg-studio-850 text-ink dark:text-ink-dark shadow-studio-sm border border-paper-200/90 dark:border-studio-700'
+                        : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark border border-transparent'
+                    }`}
+                  >
+                    <span className="w-2.5 h-3.5 rounded-[2px] border-[1.5px] border-current opacity-75" />
+                    <span>Portrait</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setOrientation('landscape')}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                      orientation === 'landscape'
+                        ? 'bg-white dark:bg-studio-850 text-ink dark:text-ink-dark shadow-studio-sm border border-paper-200/90 dark:border-studio-700'
+                        : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark border border-transparent'
+                    }`}
+                  >
+                    <span className="w-3.5 h-2.5 rounded-[2px] border-[1.5px] border-current opacity-75" />
+                    <span>Landscape</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-ink-muted dark:text-ink-darkMuted mb-1.5">
+                  Paper Size
+                </label>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value)}
+                  disabled={isGlobalProcessing}
+                  className="w-full h-[38px] px-3 text-xs font-semibold border border-paper-200 dark:border-studio-800 rounded-xl bg-paper-50 dark:bg-studio-950 text-ink dark:text-ink-dark outline-none focus:border-brand-600 dark:focus:border-blue-400 cursor-pointer transition-colors"
+                >
+                  {Object.entries(PAPER_SIZES).map(([key, info]) => (
+                    <option key={key} value={key}>{info.desc}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* 4. Collapsible Fine-Tune, Margins & Binding Drawer */}
+            <div className="pt-1 border-t border-paper-200/80 dark:border-studio-800/80">
+              <button
+                type="button"
+                onClick={() => setShowFineTune(!showFineTune)}
+                aria-expanded={showFineTune}
+                className="w-full flex items-center justify-between py-2 text-left group"
+              >
+                <span className="inline-flex items-center gap-2 text-xs font-bold text-ink dark:text-ink-dark">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-brand-600 dark:text-blue-400" />
+                  <span>Margins, Binding &amp; Watermark</span>
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  {!showFineTune && (
+                    <span className="font-mono text-[10.5px] text-ink-muted dark:text-ink-darkMuted tnum">
+                      {pageMargin}pt · {showOutline ? 'Outline' : 'No border'}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-4 h-4 text-ink-muted dark:text-ink-darkMuted transition-transform duration-150 ${
+                      showFineTune ? 'rotate-180' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {showFineTune && (
+                <div className="pt-2.5 space-y-4">
+                  {/* Spiral Binding */}
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-muted dark:text-ink-darkMuted mb-1.5">
+                      Spiral Binding Gutter
+                    </label>
+                    <div className="grid grid-cols-3 p-1 rounded-xl bg-paper-100 dark:bg-studio-950 border border-paper-200/80 dark:border-studio-800">
+                      {[
+                        { id: 'none', label: 'None' },
+                        { id: 'left', label: 'Left' },
+                        { id: 'alternating', label: '2-Sided' },
+                      ].map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          disabled={isGlobalProcessing}
+                          onClick={() => setGutterMargin(g.id)}
+                          className={`py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                            gutterMargin === g.id
+                              ? 'bg-white dark:bg-studio-850 text-ink dark:text-ink-dark shadow-studio-sm border border-paper-200/90 dark:border-studio-700'
+                              : 'text-ink-muted dark:text-ink-darkMuted hover:text-ink dark:hover:text-ink-dark border border-transparent'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Page Margin & Slide Gap Sliders */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-2.5 rounded-xl bg-paper-50 dark:bg-studio-950 border border-paper-200 dark:border-studio-800">
+                      <div className="flex justify-between items-center text-[11px] font-semibold mb-1.5">
+                        <span className="text-ink-muted dark:text-ink-darkMuted">Page Margin</span>
+                        <span className="font-mono font-bold text-ink dark:text-ink-dark tnum">{pageMargin} pt</span>
+                      </div>
+                      <input
+                        type="range" min="0" max="40" step="2" value={pageMargin}
+                        disabled={isGlobalProcessing}
+                        onChange={(e) => setPageMargin(Number(e.target.value))}
+                        className="w-full h-1.5 bg-paper-200 dark:bg-studio-800 rounded-lg appearance-none cursor-pointer accent-brand-600"
+                      />
+                    </div>
+
+                    <div className={`p-2.5 rounded-xl bg-paper-50 dark:bg-studio-950 border border-paper-200 dark:border-studio-800 ${nUp === 1 ? 'opacity-45' : ''}`}>
+                      <div className="flex justify-between items-center text-[11px] font-semibold mb-1.5">
+                        <span className="text-ink-muted dark:text-ink-darkMuted">Slide Gap</span>
+                        <span className="font-mono font-bold text-ink dark:text-ink-dark tnum">{slideGap} pt</span>
+                      </div>
+                      <input
+                        type="range" min="0" max="30" step="2" value={slideGap}
+                        disabled={isGlobalProcessing || nUp === 1}
+                        onChange={(e) => setSlideGap(Number(e.target.value))}
+                        className="w-full h-1.5 bg-paper-200 dark:bg-studio-800 rounded-lg appearance-none cursor-pointer accent-brand-600 disabled:cursor-not-allowed"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Slide Outline & Color */}
+                  <div className="p-3 rounded-xl bg-paper-50 dark:bg-studio-950 border border-paper-200 dark:border-studio-800 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-ink dark:text-ink-dark">Slide Border</span>
+                      <button
+                        type="button"
+                        disabled={isGlobalProcessing}
+                        onClick={() => setShowOutline(!showOutline)}
+                        className={`px-2 py-0.5 rounded-md font-mono text-[10.5px] font-bold transition-colors ${
+                          showOutline
+                            ? 'bg-brand-600 text-white'
+                            : 'bg-paper-200 dark:bg-studio-800 text-ink-muted dark:text-ink-darkMuted'
+                        }`}
+                      >
+                        {showOutline ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                    <div className={`flex items-center gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
+                      {OUTLINE_PRESETS.map(preset => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          title={preset.label}
+                          disabled={isGlobalProcessing}
+                          onClick={() => setOutlineColor(preset.value)}
+                          className={`w-5 h-5 rounded-full border border-paper-300 dark:border-studio-700 transition-transform ${
+                            outlineColor.toLowerCase() === preset.value
+                              ? 'ring-2 ring-brand-600 ring-offset-1 ring-offset-paper-50 dark:ring-offset-studio-950 scale-105'
+                              : 'hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: preset.value }}
+                        />
+                      ))}
+                      <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-paper-200 dark:border-studio-700 bg-white dark:bg-studio-900 text-[11px] font-semibold text-ink dark:text-ink-dark cursor-pointer hover:border-brand-600">
+                        <span className="w-2.5 h-2.5 rounded-full border border-paper-300 inline-block" style={{ backgroundColor: outlineColor }} />
+                        <span>Custom</span>
+                        <input
+                          type="color"
+                          value={outlineColor}
+                          disabled={isGlobalProcessing}
+                          onChange={(e) => setOutlineColor(e.target.value)}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Watermark Text */}
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-muted dark:text-ink-darkMuted mb-1.5">
+                      Footer Watermark (leave empty for none)
+                    </label>
                     <input
                       type="text"
-                      value={mergedFilename}
-                      onChange={(e) => setMergedFilename(e.target.value)}
+                      value={watermark}
+                      onChange={(e) => setWatermark(e.target.value)}
                       disabled={isGlobalProcessing}
-                      placeholder="PrepPrint_Merged"
-                      className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                      placeholder="Optional footer text..."
+                      className="w-full px-3 py-2 text-xs font-medium border border-paper-200 dark:border-studio-800 rounded-xl bg-paper-50 dark:bg-studio-950 text-ink dark:text-ink-dark outline-none focus:border-brand-600 dark:focus:border-blue-400 transition-colors"
                     />
-                    <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
                   </div>
                 </div>
               )}
             </div>
-          )}
-
-          <div className="space-y-3 mb-6">
-            {files.map((f, index) => {
-              const pagesData = pageMaps[f.id] || [];
-              const excludedCount = pagesData.filter(p => !p.keep).length;
-              const isEditingThis = editingFileId === f.id;
-              const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
-
-              return (
-                <div key={f.id} className="p-3 border rounded-lg border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30 transition-colors">
-                  <div className="flex justify-between items-center mb-2 gap-2">
-                    <div className="flex items-center space-x-3 overflow-hidden flex-1 min-w-0">
-                      <FileText className={`w-5 h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
-                      <div className="flex flex-col min-w-0 flex-1">
-                        {isEditingThis ? (
-                          <div className="flex items-center gap-1.5">
-                            <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editingName}
-                                onChange={(e) => setEditingName(e.target.value)}
-                                onBlur={() => commitRename(f.id)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitRename(f.id);
-                                  if (e.key === 'Escape') cancelRename();
-                                }}
-                                placeholder={`PrepPrint_${stripPdfExt(f.file.name)}`}
-                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
-                              />
-                              <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
-                            </div>
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => commitRename(f.id)}
-                              title="Save name"
-                              className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
-                              title="Click to rename output file"
-                              className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                            >
-                              <span className="font-bold mr-2 text-gray-400">{index + 1}.</span>
-                              {displayName}
-                            </span>
-                            {f.customName && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
-                                Renamed
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {pagesData.length > 0 && <span className="text-xs text-gray-400 mt-0.5">Total Pages: {pagesData.length} {excludedCount > 0 && `(${excludedCount} page(s) sliced out)`}</span>}
-                      </div>
-                    </div>
-                    <div className="flex items-center space-x-1 flex-shrink-0">
-                      {f.status !== 'processing' && !isGlobalProcessing && (
-                        <>
-                          {!isEditingThis && (
-                            <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
-                          )}
-                          <button onClick={() => setActiveModalFile(f)} title="Slice Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
-                          <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
-                          <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-5 h-5" /></button>
-                          <div className="w-px h-5 bg-gray-300 dark:bg-gray-700 mx-1"></div>
-                          <button onClick={() => removeFile(f.id)} className="p-1 text-gray-400 hover:text-red-500 transition-colors"><X className="w-5 h-5" /></button>
-                        </>
-                      )}
-                      {f.status === 'processing' && <Loader2 className="w-5 h-5 text-blue-500 animate-spin" />}
-                      {f.status === 'success' && <CheckCircle className="w-5 h-5 text-green-500" />}
-                      {f.status === 'error' && <AlertCircle className="w-5 h-5 text-red-500" />}
-                    </div>
-                  </div>
-                  {f.status !== 'idle' && (
-                    <div className="mt-2">
-                      <div className="flex justify-between text-xs mb-1 text-gray-500 dark:text-gray-400">
-                        <span className={f.status === 'error' ? 'text-red-500 font-semibold' : ''}>{f.statusText}</span>
-                        <span>{f.progress}%</span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
-                        <div className="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style={{ width: `${f.progress}%` }}></div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
-          <div className="flex flex-col sm:flex-row gap-3">
-            <button
-              onClick={handleProcessAll}
-              disabled={isGlobalProcessing || files.length === 0}
-              className="flex-1 py-3 px-4 font-bold rounded-lg transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
-            >
-              {allCompleted ? 'Re-Build with Current Settings' : 'Invert & Build Documents'}
-            </button>
-            <button
-              type="button"
-              onClick={handleClearQueue}
-              disabled={isGlobalProcessing || files.length === 0}
-              className="sm:w-auto px-5 py-3 font-bold rounded-lg transition-all border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-900/20 dark:hover:text-red-400 dark:hover:border-red-800 disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Clear Queue</span>
-            </button>
-          </div>
-        </div>
-      )}
+        </aside>
+      </div>
 
+      {/* Exam Rage Processing Modal */}
       {isGlobalProcessing && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none">
-          <div className="w-full max-w-xl bg-slate-900/40 border border-slate-800 rounded-2xl shadow-2xl p-6 flex flex-col items-center backdrop-blur-sm">
-            <div className="w-full flex justify-between items-center mb-4 pb-3 border-b border-slate-800">
-              <div className="flex items-center space-x-2"><Zap className="w-4 h-4 text-blue-500 animate-bounce" /><h3 className="font-extrabold text-slate-200 text-sm tracking-wide uppercase">Exam Rage: Performance Core</h3></div>
-              <div className="bg-blue-500/10 text-blue-400 text-xs font-black px-3 py-1 rounded-lg tracking-wider">SCORE: {gameScore}</div>
+        <div className="fixed inset-0 z-50 bg-studio-950/85 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none">
+          <div className="w-full max-w-xl bg-studio-900 border border-studio-800 rounded-2xl shadow-studio-dark p-6 flex flex-col items-center">
+            <div className="w-full flex justify-between items-center mb-4 pb-3 border-b border-studio-800">
+              <div className="flex items-center space-x-2">
+                <Zap className="w-4 h-4 text-amber-400" />
+                <h3 className="font-bold text-ink-dark text-sm tracking-tight">Exam Rage · While Your PDF Builds</h3>
+              </div>
+              <div className="bg-studio-850 border border-studio-700 text-amber-400 font-mono text-xs font-bold px-3 py-1 rounded-lg tnum">
+                SCORE: {gameScore}
+              </div>
             </div>
-            <div className="relative border border-slate-800/80 bg-slate-950 rounded-xl overflow-hidden cursor-crosshair shadow-inner w-full"><canvas ref={canvasRef} className="block w-full" /></div>
+            <div className="relative border border-studio-800 bg-studio-950 rounded-xl overflow-hidden cursor-crosshair w-full">
+              <canvas ref={canvasRef} className="block w-full" />
+            </div>
             <div className="w-full mt-5 space-y-2">
-              <div className="flex justify-between text-[11px] text-slate-400 font-bold px-1 tracking-wide"><span>Inverting Document Color Space...</span></div>
-              <div className="w-full bg-slate-950 border border-slate-800 rounded-full h-2 p-0.5 overflow-hidden"><div className="bg-gradient-to-r from-blue-500 to-indigo-600 h-1 rounded-full animate-pulse" style={{ width: '75%' }}></div></div>
+              <div className="flex justify-between text-[11px] font-mono text-ink-darkMuted px-1">
+                <span>Compiling vector layout…</span>
+                <span>Swipe to slice</span>
+              </div>
+              <div className="w-full bg-studio-950 border border-studio-800 rounded-full h-1.5 overflow-hidden">
+                <div className="bg-brand-500 h-1.5 rounded-full animate-pulse" style={{ width: '75%' }} />
+              </div>
             </div>
           </div>
         </div>
       )}
 
+      {/* Page Slicer Modal */}
       {activeModalFile && pageMaps[activeModalFile.id] && (
         <div
           onClick={() => setActiveModalFile(null)}
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-studio-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150"
+            className="w-full max-w-5xl h-[86vh] bg-paper-50 dark:bg-studio-950 rounded-2xl flex flex-col shadow-2xl border border-paper-200 dark:border-studio-800 overflow-hidden"
           >
-            <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gray-50 dark:bg-gray-900/50">
+            <div className="p-4 border-b border-paper-200 dark:border-studio-800 flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-white dark:bg-studio-900">
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Keeping <span className="font-semibold text-blue-600">{pageMaps[activeModalFile.id].filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{pageMaps[activeModalFile.id].filter(p => !p.keep).length}</span> pages</p>
+                <h3 className="text-sm sm:text-base font-bold text-ink dark:text-ink-dark truncate">
+                  {activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}
+                </h3>
+                <p className="font-mono text-xs text-ink-muted dark:text-ink-darkMuted mt-0.5 tnum">
+                  Keeping <span className="font-bold text-brand-600 dark:text-blue-400">{pageMaps[activeModalFile.id].filter(p => p.keep).length}</span> · Removing <span className="font-bold text-red-500">{pageMaps[activeModalFile.id].filter(p => !p.keep).length}</span>
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
-                <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice Chapter:</span></div>
+              <div className="flex flex-wrap items-center gap-2 bg-paper-50 dark:bg-studio-950 p-1.5 rounded-xl border border-paper-200 dark:border-studio-800 self-start md:self-auto">
+                <div className="flex items-center space-x-1 text-xs text-ink-muted dark:text-ink-darkMuted font-semibold pl-1">
+                  <Scissors className="w-3.5 h-3.5 text-brand-600 dark:text-blue-400" />
+                  <span>Slice:</span>
+                </div>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -981,7 +1309,7 @@ export function FileUpload() {
                   placeholder="From"
                   value={splitStart}
                   onChange={(e) => setSplitStart(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                  className="w-14 px-2 py-1 font-mono text-xs font-bold text-center border border-paper-300 dark:border-studio-700 bg-white dark:bg-studio-900 rounded-lg text-ink dark:text-ink-dark outline-none focus:border-brand-600"
                 />
                 <input
                   type="text"
@@ -990,23 +1318,68 @@ export function FileUpload() {
                   placeholder="To"
                   value={splitEnd}
                   onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                  className="w-14 px-2 py-1 font-mono text-xs font-bold text-center border border-paper-300 dark:border-studio-700 bg-white dark:bg-studio-900 rounded-lg text-ink dark:text-ink-dark outline-none focus:border-brand-600"
                 />
-                <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
-                <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
+                <button
+                  type="button"
+                  onClick={applyRangeSplit}
+                  className="px-2.5 py-1 text-xs font-bold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+                >
+                  Keep Range
+                </button>
+                <button
+                  type="button"
+                  onClick={keepAllPages}
+                  className="px-2.5 py-1 text-xs font-semibold text-ink dark:text-ink-dark bg-paper-100 dark:bg-studio-800 rounded-lg hover:bg-paper-200 dark:hover:bg-studio-700 transition-colors"
+                >
+                  Keep All
+                </button>
               </div>
-              <button onClick={() => setActiveModalFile(null)} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
+              <button
+                type="button"
+                onClick={() => setActiveModalFile(null)}
+                className="px-4 py-2 bg-ink dark:bg-ink-dark text-white dark:text-studio-950 font-bold rounded-xl text-xs sm:text-sm shadow-studio-sm self-end md:self-auto"
+              >
+                Apply &amp; Close
+              </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 bg-gray-100/50 dark:bg-gray-900/20">
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-studio-grid">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
                 {pageMaps[activeModalFile.id].map((page, pIdx) => (
-                  <div key={pIdx} onClick={() => togglePageSelection(activeModalFile.id, pIdx)} className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:scale-102 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}>
-                    <div className="aspect-[3/4] flex items-center justify-center p-2 bg-gray-50 dark:bg-gray-900/50"><img src={page.thumbnail} alt={`Page ${page.displayNum}`} className="max-h-full max-w-full object-contain pointer-events-none" /></div>
-                    <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
-                      <span className="text-xs font-bold text-gray-500 dark:text-gray-400">Page {page.displayNum}</span>
-                      {page.keep ? (<div className="w-4 h-4 rounded-full border border-gray-300 dark:border-gray-600 flex items-center justify-center group-hover:border-blue-500"><div className="w-2 h-2 rounded-full bg-transparent group-hover:bg-blue-500"></div></div>) : (<div className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center"><X className="w-2.5 h-2.5 text-white stroke-[4]" /></div>)}
+                  <div
+                    key={pIdx}
+                    onClick={() => togglePageSelection(activeModalFile.id, pIdx)}
+                    className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-studio-900 select-none shadow-studio-sm transition-all duration-150 ${
+                      page.keep
+                        ? 'border-paper-200 dark:border-studio-800 hover:border-brand-600 dark:hover:border-blue-400'
+                        : 'border-red-400 dark:border-red-800 ring-2 ring-red-500/70 opacity-60'
+                    }`}
+                  >
+                    <div className="aspect-[3/4] flex items-center justify-center p-2 bg-paper-50 dark:bg-studio-950">
+                      <img src={page.thumbnail} alt={`Page ${page.displayNum}`} className="max-h-full max-w-full object-contain pointer-events-none" />
                     </div>
-                    {!page.keep && (<div className="absolute inset-0 bg-red-500/10 backdrop-blur-[0.5px] flex flex-col items-center justify-center pointer-events-none"><div className="bg-red-600 text-white font-black text-xs px-2 py-1 rounded shadow flex items-center space-x-1"><Trash2 className="w-3 h-3" /><span>DELETING</span></div></div>)}
+                    <div className="px-2.5 py-2 border-t border-paper-200 dark:border-studio-800 flex justify-between items-center bg-white dark:bg-studio-900">
+                      <span className="font-mono text-[11px] font-semibold text-ink-muted dark:text-ink-darkMuted tnum">
+                        Page {page.displayNum}
+                      </span>
+                      {page.keep ? (
+                        <div className="w-4 h-4 rounded-full border border-paper-300 dark:border-studio-700 flex items-center justify-center group-hover:border-brand-600">
+                          <div className="w-2 h-2 rounded-full bg-transparent group-hover:bg-brand-600" />
+                        </div>
+                      ) : (
+                        <div className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center">
+                          <X className="w-2.5 h-2.5 text-white stroke-[4]" />
+                        </div>
+                      )}
+                    </div>
+                    {!page.keep && (
+                      <div className="absolute inset-0 bg-red-500/10 flex flex-col items-center justify-center pointer-events-none">
+                        <div className="bg-red-600 text-white font-mono font-bold text-[10px] px-2 py-1 rounded-md shadow flex items-center space-x-1">
+                          <Trash2 className="w-3 h-3" />
+                          <span>REMOVED</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

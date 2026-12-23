@@ -23,35 +23,35 @@ const TOOLS = [
     to: '/',
     label: 'Slide Printer',
     shortLabel: 'Slides',
-    tagline: 'Invert dark PDFs & N-up A4 sheets',
+    tagline: 'Invert dark lecture PDFs & pack N-up A4 sheets',
     icon: Printer,
   },
   {
     to: '/scan',
     label: 'Scanner',
     shortLabel: 'Scan',
-    tagline: 'Crop, enhance & stack camera notes',
+    tagline: 'Crop, enhance & stack camera notes into clean PDFs',
     icon: ScanLine,
   },
   {
     to: '/portrait-studio',
     label: 'Passport',
     shortLabel: 'Passport',
-    tagline: '35×45 mm cutouts & NEET name strip',
+    tagline: '35×45 mm studio cutouts & NEET/SSC name-date strip',
     icon: User,
   },
   {
     to: '/id-builder',
     label: 'ID Cards',
     shortLabel: 'ID Card',
-    tagline: 'True CR80 front & back print sheets',
+    tagline: 'True CR80 front & back sheets with scissor cut guides',
     icon: CreditCard,
   },
   {
     to: '/compress',
     label: 'Compress',
     shortLabel: 'Compress',
-    tagline: 'Exact KB target for exam portals',
+    tagline: 'Hit exact KB limits for NTA, UPSC & exam portals',
     icon: Minimize2,
   },
 ];
@@ -169,49 +169,67 @@ function MobileBottomNav() {
 }
 
 function LandingPage() {
-  const secondaryTools = TOOLS.slice(1);
+  const companionTools = TOOLS.slice(1);
 
   return (
     <div className="w-full animate-page-in">
-      {/* Compact Editorial Studio Header */}
-      <section className="relative w-full border-b border-paper-200/80 dark:border-studio-800/80 bg-studio-grid">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-7 pb-6 sm:pt-10 sm:pb-8">
-          <div className="flex flex-col items-start md:items-center md:text-center max-w-2xl md:mx-auto">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/90 dark:bg-studio-900/90 border border-paper-200 dark:border-studio-800 shadow-studio-sm mb-4">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-              <span className="font-mono text-[11px] font-medium tracking-wide uppercase text-ink-muted dark:text-ink-darkMuted">
-                Student Print Studio · Zero Storage
-              </span>
-            </div>
-
-            <h1 className="text-3xl sm:text-[42px] font-extrabold tracking-[-0.035em] leading-[1.08] text-ink dark:text-ink-dark mb-3">
-              Print-ready notes, in seconds.
+      {/* Compact Editorial Title Bar — puts the core workbench immediately above the fold */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 pb-4">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-4 border-b border-paper-200/90 dark:border-studio-800/90">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-[30px] font-extrabold tracking-[-0.03em] leading-tight text-ink dark:text-ink-dark">
+              Smart Slide Printer
             </h1>
-
-            <p className="text-[15px] sm:text-base text-ink-muted dark:text-ink-darkMuted leading-relaxed max-w-xl">
-              Invert dark lecture PDFs to save ink, pack crisp N-up A4 sheets, and prepare exam photos or exact-KB uploads straight from your browser.
+            <p className="text-sm text-ink-muted dark:text-ink-darkMuted mt-1">
+              Invert dark lecture PDFs to save ink and arrange crisp N-up A4 sheets for printing.
             </p>
           </div>
+          <div className="inline-flex items-center gap-2 self-start md:self-auto px-2.5 py-1 rounded-full bg-white dark:bg-studio-900 border border-paper-200 dark:border-studio-800 shadow-studio-sm shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+            <span className="font-mono text-[11px] font-medium text-ink-muted dark:text-ink-darkMuted">
+              Vector Pipeline · Zero Storage
+            </span>
+          </div>
+        </div>
+      </section>
 
-          {/* Fast 4-Tool Studio Switcher Strip */}
-          <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 max-w-4xl mx-auto">
-            {secondaryTools.map(({ to, label, tagline, icon: Icon }) => (
+      {/* Core Hero Workspace */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 pb-10">
+        <FileUpload />
+      </section>
+
+      {/* Subordinate Companion Tools — cleanly below the core workbench */}
+      <section className="w-full border-t border-paper-200/80 dark:border-studio-800/80 bg-white/45 dark:bg-studio-900/25">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+          <div className="flex items-baseline justify-between gap-4 mb-4">
+            <div>
+              <h2 className="text-xs font-mono font-semibold uppercase tracking-[0.08em] text-ink-muted dark:text-ink-darkMuted">
+                More in PrepPrint Studio
+              </h2>
+              <p className="text-sm font-semibold text-ink dark:text-ink-dark mt-0.5">
+                Everything else you need for notes &amp; exam applications
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {companionTools.map(({ to, label, tagline, icon: Icon }) => (
               <Link
                 key={to}
                 to={to}
-                className="group flex items-start gap-2.5 p-2.5 sm:p-3 rounded-xl bg-white/95 dark:bg-studio-900/95 border border-paper-200 dark:border-studio-800 hover:border-brand-600/40 dark:hover:border-blue-400/40 shadow-studio-sm transition-all duration-150 active:scale-[0.985]"
+                className="group flex items-start gap-3 p-3.5 rounded-xl bg-white dark:bg-studio-900 border border-paper-200 dark:border-studio-800 hover:border-brand-600/45 dark:hover:border-blue-400/45 shadow-studio-sm transition-all duration-150 active:scale-[0.985]"
               >
-                <div className="w-8 h-8 rounded-lg bg-paper-100 dark:bg-studio-850 border border-paper-200/70 dark:border-studio-800 flex items-center justify-center shrink-0 text-ink dark:text-ink-dark group-hover:text-brand-600 dark:group-hover:text-blue-400 transition-colors">
+                <div className="w-9 h-9 rounded-lg bg-paper-100 dark:bg-studio-850 border border-paper-200/80 dark:border-studio-800 flex items-center justify-center shrink-0 text-ink dark:text-ink-dark group-hover:text-brand-600 dark:group-hover:text-blue-400 transition-colors">
                   <Icon className="w-4 h-4" strokeWidth={2} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[13px] font-bold tracking-[-0.01em] text-ink dark:text-ink-dark truncate">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[14px] font-bold tracking-[-0.01em] text-ink dark:text-ink-dark truncate">
                       {label}
                     </span>
                     <ArrowUpRight className="w-3.5 h-3.5 text-ink-muted/60 dark:text-ink-darkMuted/60 group-hover:text-brand-600 dark:group-hover:text-blue-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
                   </div>
-                  <p className="text-[11.5px] leading-snug text-ink-muted dark:text-ink-darkMuted line-clamp-1 mt-0.5">
+                  <p className="text-xs leading-relaxed text-ink-muted dark:text-ink-darkMuted mt-0.5">
                     {tagline}
                   </p>
                 </div>
@@ -219,11 +237,6 @@ function LandingPage() {
             ))}
           </div>
         </div>
-      </section>
-
-      {/* Primary Workspace: Smart Note Printer */}
-      <section className="max-w-7xl mx-auto px-3 sm:px-6 pt-5 sm:pt-7 pb-6">
-        <FileUpload />
       </section>
     </div>
   );
@@ -247,7 +260,7 @@ function AppShell() {
 
       {/* Top Studio Header */}
       <header className="sticky top-0 z-40 w-full border-b border-paper-200/90 dark:border-studio-800/90 bg-paper-50/90 dark:bg-studio-950/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           {/* Brand */}
           <Link
             to="/"
