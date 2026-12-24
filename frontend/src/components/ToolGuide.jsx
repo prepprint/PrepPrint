@@ -1,0 +1,246 @@
+import React from 'react';
+import { useLocation } from 'react-router-dom';
+import { ChevronDown, ShieldCheck, BookOpen, HelpCircle } from 'lucide-react';
+
+const GUIDES = {
+  '/': {
+    eyebrow: 'Smart Slide Printer Guide',
+    heading: 'How to invert dark lecture PDFs & save on printing',
+    intro:
+      'Coaching slides from Physics Wallah, Unacademy, and YouTube lectures often use black or dark-navy backgrounds that drain printer toner and make handwritten annotations impossible. PrepPrint converts dark slides to crisp white-background A4 sheets using a pure vector pipeline.',
+    steps: [
+      {
+        title: 'Upload up to 25 PDFs',
+        body: 'Drag and drop one chapter or an entire unit. Click the eye icon on any file to slice out blank title slides, ads, or pages you do not need to print.',
+      },
+      {
+        title: 'Pick your N-Up grid & binding margin',
+        body: 'Choose 4, 6, or 8 slides per A4 sheet with Auto-Fit enabled and 0 pt gap to maximize slide readability. Turn on Left or Alternating Spiral Margin if you plan to bind the printout.',
+      },
+      {
+        title: 'Build & download print-ready PDFs',
+        body: 'Click Invert & Build Documents. Your vector-inverted PDF downloads directly and temporary server files are deleted immediately after transfer.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'Does inverting dark PDFs make formulas or diagrams blurry?',
+        a: 'No. PrepPrint uses a vector PDF Difference mask baked directly into the page structure rather than rasterizing pages into low-res images, so math equations, organic chemistry structures, and small text stay razor-sharp in Android, WhatsApp, and desktop PDF viewers.',
+      },
+      {
+        q: 'How many print sheets does 4-Up or 6-Up actually save?',
+        a: 'A 48-page lecture PDF prints on 48 single sheets normally, but drops to 12 sheets at 4-Up (75% paper saved) or just 8 sheets at 6-Up (83% paper saved).',
+      },
+      {
+        q: 'Are my uploaded lecture notes or personal PDFs stored anywhere?',
+        a: 'Never. PrepPrint is stateless—files are processed temporarily only to compile your download and are permanently erased immediately after the response completes.',
+      },
+    ],
+  },
+  '/compress': {
+    eyebrow: 'Exact-KB Compressor Guide',
+    heading: 'How to compress images & PDFs strictly under exam portal KB limits',
+    intro:
+      'Indian exam portals like NTA NEET, JEE Main, UPSC, SSC, and state counseling forms reject files that exceed strict KB caps even by 1 KB. PrepPrint enforces a hard ceiling below your target size directly inside your browser.',
+    steps: [
+      {
+        title: 'Drop JPG, PNG, or PDF files',
+        body: 'Upload your passport photo, signature, mark sheet, or admit card. For multi-page PDFs, use the built-in Page Picker to keep only the pages you need.',
+      },
+      {
+        title: 'Set your exact KB limit',
+        body: 'Pick a quick preset (20 KB, 50 KB, 100 KB, 200 KB) or type any custom KB target using your keyboard. Optionally open the Document Enhancer to whiten shadows before compressing.',
+      },
+      {
+        title: 'Download with exact file extension',
+        body: 'Your compressed file is verified to stay strictly at or below your KB limit and downloads cleanly with the right .jpg or .pdf extension.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'Will my compressed photo or PDF ever exceed the target KB I typed?',
+        a: 'No. PrepPrint checks the final compiled byte size and iteratively adjusts compression and scale so the downloaded file stays strictly at or below your target KB.',
+      },
+      {
+        q: 'Does the Document Enhancer slow down the website or upload my files?',
+        a: 'No. Image compression, PDF page extraction, and the Document Enhancer run 100% locally inside your browser with zero server wait time.',
+      },
+      {
+        q: 'Can I compress only 2 or 3 specific pages from a large PDF?',
+        a: 'Yes. Open the PDF Page Picker on any uploaded PDF, select the pages or range (for example, 1, 3, 5-7), and compress just those extracted pages.',
+      },
+    ],
+  },
+  '/scan': {
+    eyebrow: 'Document Scanner Guide',
+    heading: 'How to turn phone camera photos into clean, printable PDFs',
+    intro:
+      'Photograph handwritten notes, coaching worksheets, or receipts on your phone and convert them into flat, high-contrast documents ready for printing or sharing.',
+    steps: [
+      {
+        title: 'Capture or upload pages',
+        body: 'Use your phone rear camera directly or select existing gallery photos. Drag or tap the up/down arrows to put pages in the right order.',
+      },
+      {
+        title: 'Crop corners & apply a print filter',
+        body: 'Adjust the 4 page corners to remove desk backgrounds, then choose Enhanced Color, Print Grayscale, or Crisp B&W for sharp black-and-white laser printing.',
+      },
+      {
+        title: 'Export as PDF, ZIP, or Print Sheet Canvas',
+        body: 'Save a multi-page A4 PDF, download all scans as a ZIP, or arrange multiple small notes onto a single A4 page using the Print Sheet Canvas.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'Which filter is best for printing handwritten notes at a photocopy shop?',
+        a: 'Print Grayscale or Crisp B&W removes yellow paper tint and shadows so photocopiers print clean dark ink on a pure white background.',
+      },
+      {
+        q: 'Can I put two or three small slips on one A4 page?',
+        a: 'Yes. Switch to the Print Sheet Canvas tab and use Auto-Stack All Items Vertically to pack multiple scanned items onto a single printable A4 sheet.',
+      },
+    ],
+  },
+  '/portrait-studio': {
+    eyebrow: 'Passport Photo Studio Guide',
+    heading: 'How to make 35×45 mm passport photos with a NEET / SSC name & date strip',
+    intro:
+      'Create studio-clean passport photos from a regular phone selfie—complete with automatic background removal, exact 35×45 mm framing, and optional candidate name and date footer strips.',
+    steps: [
+      {
+        title: 'Take a selfie or upload a portrait',
+        body: 'Use a well-lit front-facing photo. PrepPrint removes the background locally in your browser without sending your face to third-party storage.',
+      },
+      {
+        title: 'Frame to 35×45 mm & pick background color',
+        body: 'Use the Framing Zoom and Head Position sliders to center your face cleanly, choose Pure White (NEET/NTA), Sky Blue, Passport Blue, or a custom color, and toggle the Name & Date Strip if required.',
+      },
+      {
+        title: 'Save JPG/PNG or print an A4 / 4×6 sheet',
+        body: 'Download a single high-resolution JPG or PNG for online portals, or generate a ready-to-print A4 or 4×6 photo sheet for any photo studio.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'Why does PrepPrint frame photos to 35×45 mm automatically?',
+        a: 'Standard Indian passport and exam photos use a 35:45 aspect ratio. Locking the crop to 35×45 mm (413×531 px at 300 DPI) ensures your face never looks stretched on printed sheets.',
+      },
+      {
+        q: 'How do I get the photo under 50 KB or 200 KB for NTA NEET?',
+        a: 'Export your finished passport photo as JPG here, then drop it into PrepPrint’s Compress tool and set your exact KB target.',
+      },
+    ],
+  },
+  '/id-builder': {
+    eyebrow: 'ID Card Sheet Guide',
+    heading: 'How to print Aadhaar, PAN, or College ID front & back at true card size',
+    intro:
+      'Stop wasting full A4 sheets or guessing print scaling for ID cards. PrepPrint locks cards to the international ISO CR80 standard (85.6 × 54 mm) with clean scissor cut guides.',
+    steps: [
+      {
+        title: 'Upload front & back card images or PDFs',
+        body: 'Snap or upload the front and back of your ID card into the slots. Use the Swap button if you want to flip slot order.',
+      },
+      {
+        title: 'Crop, rotate & choose cut guides',
+        body: 'Trim extra table background using the built-in 85.6×54 crop tool, rotate 90° if needed, and pick Dashed or Solid scissor guides.',
+      },
+      {
+        title: 'Generate your A4 print sheet',
+        body: 'Keep True CR80 Size selected and click Generate Print Sheet. Print at 100% scale (Actual Size) for an exact physical match.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'What does True CR80 Size (85.6 × 54 mm) mean?',
+        a: 'CR80 is the exact physical size of standard Aadhaar PVC cards, PAN cards, debit cards, and most college IDs. Printing the generated A4 PDF at 100% scale reproduces that exact size.',
+      },
+      {
+        q: 'Can I upload a PDF of my e-Aadhaar or digital ID?',
+        a: 'Yes. Each slot accepts JPG, PNG, and single-page PDF files.',
+      },
+    ],
+  },
+};
+
+export default function ToolGuide() {
+  const { pathname } = useLocation();
+  const guide = GUIDES[pathname];
+
+  if (!guide) return null;
+
+  return (
+    <section
+      aria-label={guide.eyebrow}
+      className="w-full max-w-5xl mx-auto mt-14 mb-6 px-4"
+    >
+      <div className="rounded-2xl border border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-6 sm:p-8 shadow-sm">
+        {/* Header */}
+        <div className="max-w-3xl">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 mb-2">
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{guide.eyebrow}</span>
+          </div>
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-gray-900 dark:text-white">
+            {guide.heading}
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-gray-600 dark:text-slate-400">
+            {guide.intro}
+          </p>
+        </div>
+
+        {/* 3-Step How-To Grid */}
+        <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+          {guide.steps.map((step, idx) => (
+            <div
+              key={step.title}
+              className="rounded-xl border border-gray-100 dark:border-slate-800 bg-gray-50/80 dark:bg-slate-950/50 p-4"
+            >
+              <div className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 text-xs font-extrabold mb-2.5">
+                {idx + 1}
+              </div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                {step.title}
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-gray-600 dark:text-slate-400">
+                {step.body}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* Collapsible Native HTML FAQs (0 KB JS overhead, 100% Google/AdSense crawlable) */}
+        <div className="mt-8 pt-6 border-t border-gray-200 dark:border-slate-800">
+          <div className="flex items-center gap-2 mb-3">
+            <HelpCircle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <h3 className="text-sm font-bold uppercase tracking-wider text-gray-700 dark:text-slate-300">
+              Frequently Asked Questions
+            </h3>
+          </div>
+
+          <div className="divide-y divide-gray-200 dark:divide-slate-800 border border-gray-200 dark:border-slate-800 rounded-xl overflow-hidden bg-gray-50/40 dark:bg-slate-950/30">
+            {guide.faqs.map((item) => (
+              <details key={item.q} className="group">
+                <summary className="flex items-center justify-between gap-4 px-4 py-3.5 cursor-pointer list-none text-sm font-semibold text-gray-900 dark:text-white hover:bg-gray-100/70 dark:hover:bg-slate-800/40 transition-colors">
+                  <span>{item.q}</span>
+                  <ChevronDown className="w-4 h-4 text-gray-400 shrink-0 transition-transform duration-150 group-open:rotate-180" />
+                </summary>
+                <div className="px-4 pb-4 text-xs sm:text-sm leading-relaxed text-gray-600 dark:text-slate-400">
+                  {item.a}
+                </div>
+              </details>
+            ))}
+          </div>
+        </div>
+
+        {/* Privacy Reassurance Strip */}
+        <div className="mt-5 flex items-center gap-2 text-xs text-gray-500 dark:text-slate-400">
+          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>
+            Privacy-first processing: browser tools never leave your device, and server PDF jobs are deleted immediately after download.
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}

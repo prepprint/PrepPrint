@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 import PageMeta from './components/PageMeta';
+import ToolGuide from './components/ToolGuide';
 import { ThemeToggle } from './components/ThemeToggle';
 import { FileUpload } from './components/FileUpload';
 import Compressor from './components/Compressor';
@@ -165,6 +166,7 @@ export default function App() {
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
           </Routes>
+          <ToolGuide />
         </div>
 
         {/* GLOBAL FOOTER */}
