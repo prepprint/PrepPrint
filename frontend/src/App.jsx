@@ -10,6 +10,8 @@ import IdScanner from './components/IdScanner';
 import PortraitStudio from './components/PortraitStudio';
 import PrivacyPolicy from './components/PrivacyPolicy';
 import TermsOfService from './components/TermsOfService';
+import About from './components/About';
+import Contact from './components/Contact';
 import { Home, Minimize2, Crop, LayoutTemplate, Scissors } from 'lucide-react';
 
 // Auto-enables Dec 20–26 and vanishes automatically at 12:00 AM on Dec 27
@@ -165,6 +167,8 @@ export default function App() {
             <Route path="/portrait-studio" element={<PortraitStudio />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
+            <Route path="/about" element={<About />} />
+            <Route path="/contact" element={<Contact />} />
           </Routes>
           <ToolGuide />
         </div>
@@ -173,10 +177,11 @@ export default function App() {
         <footer className="w-full py-6 border-t border-gray-200 dark:border-slate-800 mt-auto bg-slate-50 dark:bg-slate-950/50">
           <div className="flex flex-col md:flex-row justify-center items-center gap-4 text-xs text-gray-500 dark:text-slate-400">
             <p>© 2026 PrepPrint.in. All rights reserved.</p>
-            <div className="flex space-x-4 font-medium">
+            <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 font-medium">
+              <Link to="/about" className="hover:text-blue-500 transition-colors">About</Link>
+              <Link to="/contact" className="hover:text-blue-500 transition-colors">Contact</Link>
               <Link to="/privacy" className="hover:text-blue-500 transition-colors">Privacy Policy</Link>
               <Link to="/terms" className="hover:text-blue-500 transition-colors">Terms of Service</Link>
-              <a href="mailto:support@prepprint.in" className="hover:text-blue-500 transition-colors">Contact</a>
             </div>
           </div>
         </footer>

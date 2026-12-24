@@ -23,9 +23,19 @@ const ROUTE_META = {
       'Place Aadhaar, PAN, Voter ID, or student ID front and back at exact 85.6×54 mm CR80 card size with scissor cut guides on A4 sheets.',
   },
   '/compress': {
-    title: 'Exact KB Image & PDF Compressor (NEET / NTA / UPSC) — PrepPrint',
+    title: 'Exact KB Compressor, PDF-to-JPG & Signature Cleaner (NEET / SSC / UPSC) — PrepPrint',
     description:
-      'Compress JPG, PNG, and PDF files strictly under your exact KB target (20 KB, 50 KB, 100 KB, 200 KB) with PDF page extraction and document enhancement.',
+      'Compress JPG, PNG, and PDF files strictly under 20 KB, 30 KB, 50 KB, or 200 KB. Extract PDF pages as individual JPGs and clean photographed signatures to pure white paper in your browser.',
+  },
+  '/about': {
+    title: 'About PrepPrint — Free Privacy-First Student Print & Exam Studio',
+    description:
+      'Learn about PrepPrint.in, our privacy-first browser architecture, and the free document tools built for Indian students.',
+  },
+  '/contact': {
+    title: 'Contact Us — PrepPrint',
+    description:
+      'Report a bug, suggest a new exam preset or tool, or ask a privacy question for PrepPrint.in.',
   },
   '/privacy': {
     title: 'Privacy Policy — PrepPrint',

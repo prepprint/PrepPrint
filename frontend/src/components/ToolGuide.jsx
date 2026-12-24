@@ -38,36 +38,40 @@ const GUIDES = {
     ],
   },
   '/compress': {
-    eyebrow: 'Exact-KB Compressor Guide',
-    heading: 'How to compress images & PDFs strictly under exam portal KB limits',
+    eyebrow: 'Exact-KB Compressor, PDF-to-JPG & Signature Cleaner Guide',
+    heading: 'How to extract PDF pages as JPGs, clean signatures & hit exact KB limits',
     intro:
-      'Indian exam portals like NTA NEET, JEE Main, UPSC, SSC, and state counseling forms reject files that exceed strict KB caps even by 1 KB. PrepPrint enforces a hard ceiling below your target size directly inside your browser.',
+      'Indian exam portals like NTA NEET, JEE Main, UPSC, SSC, and state counseling forms reject files that exceed strict KB caps even by 1 KB—and frequently reject shadowed signature photos. PrepPrint lets you extract PDF pages to individual JPGs, whiten photographed signatures to pure white paper, and compress files strictly below your target KB directly in your browser.',
     steps: [
       {
-        title: 'Drop JPG, PNG, or PDF files',
-        body: 'Upload your passport photo, signature, mark sheet, or admit card. For multi-page PDFs, use the built-in Page Picker to keep only the pages you need.',
+        title: 'Upload photos, signatures, or PDFs',
+        body: 'Drop JPG, PNG, or PDF files. On any PDF, click “p / JPG” or “Extract JPGs” to pick specific pages and pull them straight into your queue as separate JPG files.',
       },
       {
-        title: 'Set your exact KB limit',
-        body: 'Pick a quick preset (20 KB, 50 KB, 100 KB, 200 KB) or type any custom KB target using your keyboard. Optionally open the Document Enhancer to whiten shadows before compressing.',
+        title: 'Crop, Sign Clean & enhance locally',
+        body: 'Crop tightly around your signature or document, then tap the pen icon (Sign Clean) to flatten paper shadows to pure #FFFFFF white with crisp blue/ink or pure black strokes.',
       },
       {
-        title: 'Download with exact file extension',
-        body: 'Your compressed file is verified to stay strictly at or below your KB limit and downloads cleanly with the right .jpg or .pdf extension.',
+        title: 'Compress strictly under your KB limit',
+        body: 'Pick a preset (30 KB Signature, 50 KB Photo, 200 KB Form PDF) or type any custom KB ceiling per file, then download with the exact .jpg or .pdf extension.',
       },
     ],
     faqs: [
       {
-        q: 'Will my compressed photo or PDF ever exceed the target KB I typed?',
+        q: 'Will my compressed photo, signature, or PDF ever exceed the target KB I typed?',
         a: 'No. PrepPrint checks the final compiled byte size and iteratively adjusts compression and scale so the downloaded file stays strictly at or below your target KB.',
       },
       {
-        q: 'Does the Document Enhancer slow down the website or upload my files?',
-        a: 'No. Image compression, PDF page extraction, and the Document Enhancer run 100% locally inside your browser with zero server wait time.',
+        q: 'How does the built-in Signature Cleaner remove gray or yellow paper shadows?',
+        a: 'It runs a local illumination-flattening pass inside your browser that estimates uneven lighting across the paper, turns background pixels pure white (#FFFFFF), and smoothly sharpens pen strokes—with options to keep natural blue ink or switch to pure black.',
       },
       {
-        q: 'Can I compress only 2 or 3 specific pages from a large PDF?',
-        a: 'Yes. Open the PDF Page Picker on any uploaded PDF, select the pages or range (for example, 1, 3, 5-7), and compress just those extracted pages.',
+        q: 'Can I extract just 1 or 2 pages from a PDF as normal JPG files?',
+        a: 'Yes. Click the page button on any uploaded PDF, select the pages you need (or type a range like 1, 3, 5-7), and hit “Extract as JPG”. Each selected page appears right in your file list so you can crop, Sign Clean, rename, and compress it individually.',
+      },
+      {
+        q: 'Do PDF-to-JPG extraction and Signature Cleaning upload my files to a server?',
+        a: 'No. Compression, PDF page extraction, cropping, document enhancement, and signature cleaning run 100% locally inside your browser with zero server wait time.',
       },
     ],
   },
