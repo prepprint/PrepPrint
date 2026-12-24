@@ -76,16 +76,128 @@ const processPixelMatrix = (imgSrc, adjs) => {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
+      const w = img.width;
+      const h = img.height;
       const canvas = document.createElement('canvas');
-      const ctx = canvas.getContext('2d');
-      canvas.width = img.width;
-      canvas.height = img.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      canvas.width = w;
+      canvas.height = h;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+
+      // Illumination-flattening Document Cleaner mode (pure #FFFFFF background + crisp ink)
+      if ((adjs.paperClean || 0) > 0) {
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const bgW = Math.max(8, Math.min(48, Math.round(w / 14)));
+        const bgH = Math.max(8, Math.min(48, Math.round(h / 14)));
+        const smallCanvas = document.createElement('canvas');
+        smallCanvas.width = bgW;
+        smallCanvas.height = bgH;
+        const smallCtx = smallCanvas.getContext('2d', { willReadFrequently: true });
+        smallCtx.drawImage(canvas, 0, 0, bgW, bgH);
+
+        const smallImg = smallCtx.getImageData(0, 0, bgW, bgH);
+        const sData = smallImg.data;
+        const dilated = new Uint8ClampedArray(sData.length);
+        for (let y = 0; y < bgH; y++) {
+          for (let x = 0; x < bgW; x++) {
+            let maxR = 0, maxG = 0, maxB = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = Math.max(0, Math.min(bgH - 1, y + dy));
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = Math.max(0, Math.min(bgW - 1, x + dx));
+                const idx = (ny * bgW + nx) * 4;
+                if (sData[idx] > maxR) maxR = sData[idx];
+                if (sData[idx + 1] > maxG) maxG = sData[idx + 1];
+                if (sData[idx + 2] > maxB) maxB = sData[idx + 2];
+              }
+            }
+            const outIdx = (y * bgW + x) * 4;
+            dilated[outIdx] = Math.max(120, maxR);
+            dilated[outIdx + 1] = Math.max(120, maxG);
+            dilated[outIdx + 2] = Math.max(120, maxB);
+            dilated[outIdx + 3] = 255;
+          }
+        }
+        smallImg.data.set(dilated);
+        smallCtx.putImageData(smallImg, 0, 0);
+
+        const bgCanvas = document.createElement('canvas');
+        bgCanvas.width = w;
+        bgCanvas.height = h;
+        const bgCtx = bgCanvas.getContext('2d', { willReadFrequently: true });
+        bgCtx.imageSmoothingEnabled = true;
+        bgCtx.imageSmoothingQuality = 'high';
+        bgCtx.drawImage(smallCanvas, 0, 0, w, h);
+
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const bgData = bgCtx.getImageData(0, 0, w, h).data;
+        const px = imageData.data;
+
+        const paperClean = Math.max(0, Math.min(100, adjs.paperClean || 58));
+        const inkDarkness = Math.max(0, Math.min(100, adjs.inkDarkness ?? 65));
+        const pureBlack = Boolean(adjs.pureBlack) || (adjs.grayscale || 0) >= 50;
+
+        const whitePoint = 248 - paperClean * 0.92;
+        const softBand = 28;
+        const darkGamma = 1 + (inkDarkness / 100) * 1.9;
+
+        for (let i = 0; i < px.length; i += 4) {
+          const bgR = bgData[i] || 255;
+          const bgG = bgData[i + 1] || 255;
+          const bgB = bgData[i + 2] || 255;
+
+          const nr = Math.min(255, (px[i] / bgR) * 255);
+          const ng = Math.min(255, (px[i + 1] / bgG) * 255);
+          const nb = Math.min(255, (px[i + 2] / bgB) * 255);
+          const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+
+          if (lum >= whitePoint) {
+            px[i] = 255;
+            px[i + 1] = 255;
+            px[i + 2] = 255;
+            px[i + 3] = 255;
+          } else {
+            const t = Math.max(0, Math.min(1, (whitePoint - lum) / softBand));
+            const inkWeight = t * t * (3 - 2 * t);
+            if (pureBlack) {
+              const gray = 255 * Math.pow(lum / 255, darkGamma * 1.15);
+              const finalGray = Math.round(255 - inkWeight * (255 - gray));
+              px[i] = finalGray;
+              px[i + 1] = finalGray;
+              px[i + 2] = finalGray;
+            } else {
+              const dr = 255 * Math.pow(nr / 255, darkGamma);
+              const dg = 255 * Math.pow(ng / 255, darkGamma);
+              const db = 255 * Math.pow(nb / 255, darkGamma);
+              const dLum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+              const satBoost = 1.25;
+              const sr = Math.max(0, Math.min(255, dLum + (dr - dLum) * satBoost));
+              const sg = Math.max(0, Math.min(255, dLum + (dg - dLum) * satBoost));
+              const sb = Math.max(0, Math.min(255, dLum + (db - dLum) * satBoost));
+              px[i] = Math.round(255 - inkWeight * (255 - sr));
+              px[i + 1] = Math.round(255 - inkWeight * (255 - sg));
+              px[i + 2] = Math.round(255 - inkWeight * (255 - sb));
+            }
+            px[i + 3] = 255;
+          }
+        }
+
+        ctx.putImageData(imageData, 0, 0);
+        smallCanvas.width = 0; smallCanvas.height = 0;
+        bgCanvas.width = 0; bgCanvas.height = 0;
+        const outUrl = canvas.toDataURL('image/jpeg', 0.92);
+        canvas.width = 0; canvas.height = 0;
+        resolve(outUrl);
+        return;
+      }
 
       ctx.filter = `brightness(${adjs.brightness}%) contrast(${adjs.contrast}%) saturate(${adjs.saturation}%) grayscale(${adjs.grayscale}%)`;
-      ctx.drawImage(img, 0, 0, img.width, img.height);
+      ctx.drawImage(img, 0, 0, w, h);
 
       if (adjs.shadowRemoval > 0 || adjs.sharpness > 0) {
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, w, h);
         const data = imageData.data;
         const shadowBoost = 1 + adjs.shadowRemoval / 100;
 
@@ -110,7 +222,9 @@ const processPixelMatrix = (imgSrc, adjs) => {
         }
         ctx.putImageData(imageData, 0, 0);
       }
-      resolve(canvas.toDataURL('image/jpeg', 0.92));
+      const outUrl = canvas.toDataURL('image/jpeg', 0.92);
+      canvas.width = 0; canvas.height = 0;
+      resolve(outUrl);
     };
     img.src = imgSrc;
   });
@@ -180,7 +294,7 @@ export default function DocumentScanner() {
   const [draggingPoint, setDraggingPoint] = useState(null);
   const [magnifier, setMagnifier] = useState({ show: false, x: 0, y: 0, bgX: 0, bgY: 0 });
 
-  const defaultAdjustments = { brightness: 100, contrast: 100, saturation: 100, grayscale: 0, sharpness: 0, shadowRemoval: 0 };
+  const defaultAdjustments = { brightness: 100, contrast: 100, saturation: 100, grayscale: 0, sharpness: 0, shadowRemoval: 0, paperClean: 0, inkDarkness: 65, pureBlack: false };
   const [splitPos, setSplitPos] = useState(50);
   const [isDraggingSplitter, setIsDraggingSplitter] = useState(false);
 
@@ -394,9 +508,11 @@ export default function DocumentScanner() {
 
   const applyProFilter = (filterName) => {
     let adjs = { ...defaultAdjustments };
-    if (filterName === 'Text Clear (OCR)') adjs = { brightness: 120, contrast: 180, saturation: 100, grayscale: 100, sharpness: 100, shadowRemoval: 80 };
-    if (filterName === 'Magic Color') adjs = { brightness: 110, contrast: 130, saturation: 140, grayscale: 0, sharpness: 20, shadowRemoval: 40 };
-    if (filterName === 'B&W Scan') adjs = { brightness: 105, contrast: 150, saturation: 100, grayscale: 100, sharpness: 50, shadowRemoval: 0 };
+    if (filterName === 'Pure White Clean') adjs = { ...defaultAdjustments, paperClean: 58, inkDarkness: 65, pureBlack: false };
+    if (filterName === 'Pure Black Clean') adjs = { ...defaultAdjustments, paperClean: 64, inkDarkness: 80, pureBlack: true, grayscale: 100 };
+    if (filterName === 'Text Clear (OCR)') adjs = { ...defaultAdjustments, brightness: 120, contrast: 180, saturation: 100, grayscale: 100, sharpness: 100, shadowRemoval: 80 };
+    if (filterName === 'Magic Color') adjs = { ...defaultAdjustments, brightness: 110, contrast: 130, saturation: 140, grayscale: 0, sharpness: 20, shadowRemoval: 40 };
+    if (filterName === 'B&W Scan') adjs = { ...defaultAdjustments, brightness: 105, contrast: 150, saturation: 100, grayscale: 100, sharpness: 50, shadowRemoval: 0 };
 
     applyRealTimeFilters(adjs);
   };
@@ -1017,6 +1133,10 @@ export default function DocumentScanner() {
 
               {activeTab === 'filters' && activeAsset && activeAsset.adjustments && (
                 <div className="space-y-6">
+                  <div className="grid grid-cols-2 gap-2 mb-2">
+                    <button onClick={() => applyProFilter('Pure White Clean')} className="py-2 px-2 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-lg border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100">Pure White Clean</button>
+                    <button onClick={() => applyProFilter('Pure Black Clean')} className="py-2 px-2 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100">Pure Black Ink</button>
+                  </div>
                   <div className="flex flex-wrap gap-2 mb-4">
                     <button onClick={() => applyProFilter('Text Clear (OCR)')} className="flex-1 py-1.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-bold rounded-lg border border-blue-200 dark:border-blue-800 hover:bg-blue-100">Text Clear</button>
                     <button onClick={() => applyProFilter('Magic Color')} className="flex-1 py-1.5 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 text-xs font-bold rounded-lg border border-purple-200 dark:border-purple-800 hover:bg-purple-100">Color Boost</button>
@@ -1029,6 +1149,8 @@ export default function DocumentScanner() {
                   </div>
 
                   {[
+                    { label: 'Paper Whiten (Cleaner)', key: 'paperClean', min: 0, max: 90 },
+                    { label: 'Ink Darkness', key: 'inkDarkness', min: 0, max: 100 },
                     { label: 'Brightness', key: 'brightness', min: 50, max: 200 },
                     { label: 'Contrast', key: 'contrast', min: 50, max: 250 },
                     { label: 'Saturation', key: 'saturation', min: 0, max: 200 },
@@ -1038,13 +1160,13 @@ export default function DocumentScanner() {
                     <div key={slider.key} className="space-y-2">
                       <div className="flex justify-between text-xs font-bold text-gray-700 dark:text-slate-300">
                         <span>{slider.label}</span>
-                        <span>{activeAsset.adjustments[slider.key]}%</span>
+                        <span>{activeAsset.adjustments[slider.key] ?? 0}%</span>
                       </div>
                       <input
                         type="range"
                         min={slider.min}
                         max={slider.max}
-                        value={activeAsset.adjustments[slider.key]}
+                        value={activeAsset.adjustments[slider.key] ?? 0}
                         onChange={(e) => applyRealTimeFilters({ ...activeAsset.adjustments, [slider.key]: Number(e.target.value) })}
                         className="w-full h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                       />

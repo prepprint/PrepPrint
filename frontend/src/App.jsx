@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
 import PageMeta from './components/PageMeta';
 import ToolGuide from './components/ToolGuide';
@@ -104,11 +104,20 @@ function NavLink({ to, icon: Icon, label }) {
   );
 }
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [pathname]);
+  return null;
+}
+
 export default function App() {
   const festive = isChristmasSeason();
 
   return (
     <Router>
+      <ScrollToTop />
       <PageMeta />
       <div className="min-h-screen flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-white transition-colors duration-200 relative">
         {festive && <ChristmasSnowOverlay />}
@@ -169,6 +178,7 @@ export default function App() {
             <Route path="/terms" element={<TermsOfService />} />
             <Route path="/about" element={<About />} />
             <Route path="/contact" element={<Contact />} />
+            <Route path="*" element={<LandingPage festive={festive} />} />
           </Routes>
           <ToolGuide />
         </div>

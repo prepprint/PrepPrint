@@ -1568,7 +1568,7 @@ export default function Compressor() {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(zipUrl);
+      setTimeout(() => URL.revokeObjectURL(zipUrl), 1500);
     } catch (err) {
       console.error(err);
       setError('Could not create ZIP archive. Please download files individually.');
@@ -1856,7 +1856,7 @@ export default function Compressor() {
                               )}
                               {item.isSignatureCleaned && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 flex-shrink-0">
-                                  Sign Cleaned
+                                  Cleaned
                                 </span>
                               )}
                               {item.extractedFromPdf && (
@@ -1928,7 +1928,7 @@ export default function Compressor() {
                               type="button"
                               disabled={isProcessing}
                               onClick={() => openSigModal(item)}
-                              title="Signature Cleaner (pure white background & crisp ink)"
+                              title="Cleaner (pure white background & crisp ink for docs & signatures)"
                               className="p-1 text-gray-400 hover:text-indigo-500 transition-colors"
                             >
                               <PenTool className="w-3.5 h-3.5" />
@@ -2087,7 +2087,7 @@ export default function Compressor() {
                               }}
                               className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-indigo-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
                             >
-                              <PenTool className="w-3 h-3" /> Sign Clean
+                              <PenTool className="w-3 h-3" /> Clean
                             </button>
                             <button
                               type="button"
@@ -2781,7 +2781,7 @@ export default function Compressor() {
               <div className="min-w-0">
                 <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
                   <PenTool className="w-4 h-4 text-indigo-500" />
-                  Exam Signature Cleaner
+                  Document & Signature Cleaner
                 </p>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
                   {sigModalItem.file.name} · Removes paper shadows to pure white &amp; sharpens pen ink
@@ -2937,7 +2937,7 @@ export default function Compressor() {
 
             <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2">
               <span className="text-[11px] text-gray-500 dark:text-gray-400 hidden sm:inline">
-                Tip: Crop tightly around the signature first, then compress to 20–30 KB.
+                Tip: Works on signatures, handwritten notes, receipts & scanned pages.
               </span>
               <div className="flex items-center gap-2 ml-auto">
                 <button
@@ -2959,7 +2959,7 @@ export default function Compressor() {
                   ) : (
                     <Check className="w-3.5 h-3.5" />
                   )}
-                  Apply Signature Clean
+                  Apply Clean
                 </button>
               </div>
             </div>

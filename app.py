@@ -212,20 +212,32 @@ def apply_inversion(page, render_rect, do_invert):
 def finalize_pdf_pages(
     out_doc, do_invert, custom_watermark, n_up,
     outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0),
-    page_margin=10
+    page_margin=10, whiten_bg=False
 ):
     # 1. Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
     if do_invert and hasattr(out_doc, "bake"):
         out_doc.bake(annots=True, widgets=False)
 
-    # 2. Strict Painter's Algorithm: draw slide outlines AFTER baking so adjacent slides at slide_gap=0
-    #    never have their borders inverted into white lines by neighboring Difference masks
+    # 2. Optional Pure-White Background (Ink Saver): 100% vector PDF ColorDodge lift (0 extra RAM, instant)
+    #    Turns tinted/gray/cream/post-invert navy slide backgrounds into pure #FFFFFF while keeping black ink crisp.
+    if whiten_bg and outline_rects and hasattr(fitz, "PDF_BM_ColorDodge"):
+        for page_idx, rect in outline_rects:
+            if 0 <= page_idx < len(out_doc):
+                annot = out_doc[page_idx].add_rect_annot(rect)
+                annot.set_border(width=0)
+                annot.set_colors(stroke=[], fill=(0.24, 0.24, 0.24))
+                annot.update(fill_color=(0.24, 0.24, 0.24), blend_mode=fitz.PDF_BM_ColorDodge)
+        if hasattr(out_doc, "bake"):
+            out_doc.bake(annots=True, widgets=False)
+
+    # 3. Strict Painter's Algorithm: draw slide outlines AFTER baking so adjacent slides at slide_gap=0
+    #    never have their borders inverted into white lines by neighboring Difference/ColorDodge masks
     if show_outline and outline_rgb is not None and outline_rects:
         for page_idx, rect in outline_rects:
             if 0 <= page_idx < len(out_doc):
                 out_doc[page_idx].draw_rect(rect, color=outline_rgb, width=0.75)
 
-    # 3. Stamp compact red watermark LAST inside the existing bottom margin (zero extra space taken)
+    # 4. Stamp compact watermark LAST inside the existing bottom margin (zero extra space taken)
     wm_fontsize = 8.0 if n_up == 1 else 7.5
     for out_page in out_doc:
         stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize, x_margin=max(12.0, page_margin))
@@ -281,7 +293,7 @@ def process_pdf_pages(
 
         new_page.show_pdf_page(render_rect, doc, page_num)
         apply_inversion(new_page, render_rect, do_invert)
-        if show_outline and outline_rects is not None:
+        if outline_rects is not None:
             outline_rects.append((new_page.number, render_rect))
 
         current_rect_idx += 1
@@ -313,6 +325,7 @@ def process_pdf_endpoint():
     grid_layout = request.form.get('grid_layout', 'auto')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
+    whiten_bg = request.form.get('whiten_bg', 'false') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
     slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 0))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
@@ -339,7 +352,7 @@ def process_pdf_endpoint():
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin
+            page_margin=page_margin, whiten_bg=whiten_bg
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
@@ -380,6 +393,7 @@ def merge_pdfs_endpoint():
     grid_layout = request.form.get('grid_layout', 'auto')
     gutter_type = request.form.get('gutter_margin', 'none')
     do_invert = request.form.get('invert_colors', 'true') == 'true'
+    whiten_bg = request.form.get('whiten_bg', 'false') == 'true'
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
     slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 0))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
@@ -419,7 +433,7 @@ def merge_pdfs_endpoint():
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin
+            page_margin=page_margin, whiten_bg=whiten_bg
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")

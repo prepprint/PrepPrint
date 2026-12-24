@@ -68,6 +68,7 @@ export function FileUpload() {
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
+  const [whitenBg, setWhitenBg] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
@@ -385,6 +386,7 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('whiten_bg', whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -445,6 +447,7 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('whiten_bg', whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -581,13 +584,25 @@ export function FileUpload() {
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
-          <div
-            onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
-            className={`w-full flex items-center justify-between px-3 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
-          >
-            <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
-            <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
-              {invertColors && <div className="w-2 h-2 rounded-full bg-blue-600" />}
+          <div className="space-y-1.5">
+            <div
+              onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
+              className={`w-full flex items-center justify-between px-3 py-1.5 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
+            >
+              <span className="text-xs font-semibold text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
+              <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
+                {invertColors && <div className="w-1.5 h-1.5 rounded-full bg-blue-600" />}
+              </div>
+            </div>
+            <div
+              onClick={() => !isGlobalProcessing && setWhitenBg(!whitenBg)}
+              title="Removes gray/tinted slide backgrounds to pure white to save printer ink (instant vector pass)"
+              className={`w-full flex items-center justify-between px-3 py-1.5 border rounded-lg cursor-pointer transition-all ${whitenBg ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
+            >
+              <span className="text-xs font-semibold text-gray-900 dark:text-white select-none">Pure White BG</span>
+              <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${whitenBg ? 'border-emerald-600' : 'border-gray-400'}`}>
+                {whitenBg && <div className="w-1.5 h-1.5 rounded-full bg-emerald-600" />}
+              </div>
             </div>
           </div>
         </div>
@@ -695,7 +710,7 @@ export function FileUpload() {
               {` · ${pageMargin}pt margin`}
               {nUp > 1 && ` · ${slideGap}pt gap`}
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
-              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
+              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}{whitenBg && ' · Pure White BG'}
             </p>
             {totalKeptPages > 0 && (
               <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
