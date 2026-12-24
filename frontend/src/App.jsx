@@ -1,5 +1,6 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom';
+import PageMeta from './components/PageMeta';
 import { ThemeToggle } from './components/ThemeToggle';
 import { FileUpload } from './components/FileUpload';
 import Compressor from './components/Compressor';
@@ -105,6 +106,7 @@ export default function App() {
 
   return (
     <Router>
+      <PageMeta />
       <div className="min-h-screen flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-white transition-colors duration-200 relative">
         {festive && <ChristmasSnowOverlay />}
 

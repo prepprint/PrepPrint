@@ -1,0 +1,64 @@
+import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
+
+const ROUTE_META = {
+  '/': {
+    title: 'PrepPrint — Invert Dark Lecture PDFs & N-Up A4 Print Studio',
+    description:
+      'Invert dark PW & lecture PDFs to save ink, pack crisp N-up A4 sheets with spiral margins, slice unwanted pages, and merge chapters free.',
+  },
+  '/scan': {
+    title: 'Document Scanner & Print Canvas — PrepPrint',
+    description:
+      'Scan handwritten notes and pages from your phone camera, auto-crop and enhance contrast, reorder pages, and export clean print-ready PDFs.',
+  },
+  '/portrait-studio': {
+    title: '35×45 mm Passport Photo & NEET Name/Date Strip — PrepPrint',
+    description:
+      'Remove photo backgrounds in your browser, frame to exact 35×45 mm passport size, add NEET/SSC/UPSC name & date strips, and export A4 or 4×6 print sheets.',
+  },
+  '/id-builder': {
+    title: 'CR80 ID Card Front & Back Print Sheet Maker — PrepPrint',
+    description:
+      'Place Aadhaar, PAN, Voter ID, or student ID front and back at exact 85.6×54 mm CR80 card size with scissor cut guides on A4 sheets.',
+  },
+  '/compress': {
+    title: 'Exact KB Image & PDF Compressor (NEET / NTA / UPSC) — PrepPrint',
+    description:
+      'Compress JPG, PNG, and PDF files strictly under your exact KB target (20 KB, 50 KB, 100 KB, 200 KB) with PDF page extraction and document enhancement.',
+  },
+  '/privacy': {
+    title: 'Privacy Policy — PrepPrint',
+    description:
+      'Learn how PrepPrint processes your documents ephemerally with zero permanent file storage.',
+  },
+  '/terms': {
+    title: 'Terms of Service — PrepPrint',
+    description: 'Terms of service for using PrepPrint.in student document utilities.',
+  },
+};
+
+export default function PageMeta() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const meta = ROUTE_META[pathname] || ROUTE_META['/'];
+    document.title = meta.title;
+
+    const setMetaTag = (selector, attr, value) => {
+      const el = document.querySelector(selector);
+      if (el) el.setAttribute(attr, value);
+    };
+
+    const canonicalUrl = `https://prepprint.in${pathname === '/' ? '/' : pathname}`;
+    setMetaTag('meta[name="description"]', 'content', meta.description);
+    setMetaTag('meta[property="og:title"]', 'content', meta.title);
+    setMetaTag('meta[property="og:description"]', 'content', meta.description);
+    setMetaTag('meta[property="og:url"]', 'content', canonicalUrl);
+    setMetaTag('meta[name="twitter:title"]', 'content', meta.title);
+    setMetaTag('meta[name="twitter:description"]', 'content', meta.description);
+    setMetaTag('link[rel="canonical"]', 'href', canonicalUrl);
+  }, [pathname]);
+
+  return null;
+}
