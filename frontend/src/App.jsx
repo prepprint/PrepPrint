@@ -12,7 +12,8 @@ import PrivacyPolicy from './components/PrivacyPolicy';
 import TermsOfService from './components/TermsOfService';
 import About from './components/About';
 import Contact from './components/Contact';
-import { Home, Minimize2, Crop, LayoutTemplate, Scissors } from 'lucide-react';
+import PdfOrganizer from './components/PdfOrganizer';
+import { Home, Minimize2, Crop, LayoutTemplate, Scissors, Layers } from 'lucide-react';
 
 // Auto-enables Dec 20–26 and vanishes automatically at 12:00 AM on Dec 27
 function isChristmasSeason() {
@@ -157,6 +158,7 @@ export default function App() {
               <NavLink to="/portrait-studio" icon={Scissors} label="ID Studio" />
               <NavLink to="/id-builder" icon={LayoutTemplate} label="Grid Maker" />
               <NavLink to="/compress" icon={Minimize2} label="Compress" />
+              <NavLink to="/pdf-merge" icon={Layers} label="PDF Merge" />
             </nav>
 
             {/* Theme Toggle */}
@@ -171,6 +173,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<LandingPage festive={festive} />} />
             <Route path="/compress" element={<Compressor />} />
+            <Route path="/pdf-merge" element={<PdfOrganizer />} />
             <Route path="/scan" element={<DocumentScanner />} />
             <Route path="/id-builder" element={<IdScanner />} />
             <Route path="/portrait-studio" element={<PortraitStudio />} />

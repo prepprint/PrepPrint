@@ -13,9 +13,14 @@ const ROUTE_META = {
       'Scan handwritten notes and pages from your phone camera, auto-crop and enhance contrast, reorder pages, and export clean print-ready PDFs.',
   },
   '/portrait-studio': {
-    title: '35×45 mm Passport Photo & NEET Name/Date Strip — PrepPrint',
+    title: 'Exam Photo Maker (NEET 4×6, SSC, UPSC, RRB) & DOP Name/Date Strip — PrepPrint',
     description:
-      'Remove photo backgrounds in your browser, frame to exact 35×45 mm passport size, add NEET/SSC/UPSC name & date strips, and export A4 or 4×6 print sheets.',
+      'Create exact NEET Passport & 4×6 Postcard, SSC, UPSC Square, RRB, and IBPS exam photos with Name & Date of Photo (DOP) strip, automatic KB sizing, and optional AI background removal.',
+  },
+  '/pdf-merge': {
+    title: 'Merge PDFs & Reorder, Rotate or Delete Pages Free (Browser-Side) — PrepPrint',
+    description:
+      'Combine multiple PDFs and images, drag pages into any order, rotate sideways scans, or delete unwanted pages 100% locally in your browser with lossless vector quality.',
   },
   '/id-builder': {
     title: 'CR80 ID Card Front & Back Print Sheet Maker — PrepPrint',

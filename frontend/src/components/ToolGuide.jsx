@@ -135,6 +135,40 @@ const GUIDES = {
       },
     ],
   },
+  '/pdf-merge': {
+    eyebrow: 'PDF Merge & Reorder Guide',
+    heading: 'How to merge PDFs, reorder pages & fix sideways scans in your browser',
+    intro:
+      'Combine lecture chapters, assignment pages, mark sheets, and cover photos into one clean PDF—without uploading private files to any server or losing vector text sharpness.',
+    steps: [
+      {
+        title: 'Drop multiple PDFs or images',
+        body: 'Upload as many PDF chapters or JPG/PNG cover pages as you need. Every page opens as a visual thumbnail card color-coded by source file.',
+      },
+      {
+        title: 'Drag to reorder, rotate or delete',
+        body: 'Drag cards into the exact sequence on desktop (or use ← / → arrows on mobile), rotate sideways pages 90°, duplicate pages, or remove blank slides.',
+      },
+      {
+        title: 'Merge & download losslessly',
+        body: 'Type your custom filename and click Merge & Download. Pages are copied directly at native vector quality inside your browser.',
+      },
+    ],
+    faqs: [
+      {
+        q: 'Does merging PDFs here reduce text sharpness or blur formulas?',
+        a: 'No. PrepPrint copies original PDF pages directly using lossless PDF page assembly inside your browser, so fonts, diagrams, and equations stay 100% sharp.',
+      },
+      {
+        q: 'Can I mix JPG or PNG images with PDF pages in the same merged file?',
+        a: 'Yes. Drop any JPG, PNG, or WebP image alongside your PDFs—it is automatically placed cleanly on an A4 page that you can drag anywhere in the order.',
+      },
+      {
+        q: 'Are my PDFs uploaded to a server when I merge or reorder them?',
+        a: 'Never. The entire PDF Merge & Page Reorder tool runs 100% locally inside your browser.',
+      },
+    ],
+  },
   '/id-builder': {
     eyebrow: 'ID Card Sheet Guide',
     heading: 'How to print Aadhaar, PAN, or College ID front & back at true card size',
