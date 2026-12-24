@@ -6,7 +6,7 @@ import {
   UploadCloud, Image as ImageIcon, FileText, Download,
   Loader2, Zap, Settings2, Trash2, X, FileArchive, Sparkles,
   Pencil, Check, Layers, ZoomIn, ZoomOut, Crop, RotateCcw,
-  ChevronLeft, ChevronRight, SlidersHorizontal
+  ChevronLeft, ChevronRight, SlidersHorizontal, PenTool
 } from 'lucide-react';
 
 const EXAM_PRESETS = [
@@ -40,6 +40,157 @@ const ENHANCE_PRESETS = [
 
 const buildEnhanceFilter = (s) =>
   `brightness(${s.brightness}%) contrast(${s.contrast}%) saturate(${s.saturate}%) grayscale(${s.grayscale}%)`;
+
+const MAX_QUEUE_FILES = 30;
+
+const SIGNATURE_PRESETS = [
+  {
+    label: 'Auto Clean (Keep Ink)',
+    settings: { paperClean: 58, inkDarkness: 65, inkMode: 'original' }
+  },
+  {
+    label: 'Exam Pure Black',
+    settings: { paperClean: 62, inkDarkness: 78, inkMode: 'black' }
+  },
+  {
+    label: 'Faint Pen Boost',
+    settings: { paperClean: 68, inkDarkness: 90, inkMode: 'black' }
+  },
+  {
+    label: 'Heavy Shadow Fix',
+    settings: { paperClean: 74, inkDarkness: 72, inkMode: 'original' }
+  }
+];
+
+// Pixel-level illumination flattening + soft anti-aliased paper whitening for signatures
+const renderSignatureCleanedCanvas = (img, settings, targetCanvas = null, maxPreviewDim = 0) => {
+  let w = img.naturalWidth || img.width;
+  let h = img.naturalHeight || img.height;
+  if (maxPreviewDim > 0 && Math.max(w, h) > maxPreviewDim) {
+    const ratio = maxPreviewDim / Math.max(w, h);
+    w = Math.max(1, Math.round(w * ratio));
+    h = Math.max(1, Math.round(h * ratio));
+  }
+
+  const canvas = targetCanvas || document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  // Estimate uneven paper lighting via a smooth downscaled background map
+  const bgW = Math.max(8, Math.min(48, Math.round(w / 14)));
+  const bgH = Math.max(8, Math.min(48, Math.round(h / 14)));
+  const smallCanvas = document.createElement('canvas');
+  smallCanvas.width = bgW;
+  smallCanvas.height = bgH;
+  const smallCtx = smallCanvas.getContext('2d', { willReadFrequently: true });
+  smallCtx.drawImage(canvas, 0, 0, bgW, bgH);
+
+  // Morphological dilation-like brightening on the tiny map so dark ink strokes don't pull down paper luminance
+  const smallImg = smallCtx.getImageData(0, 0, bgW, bgH);
+  const sData = smallImg.data;
+  const dilated = new Uint8ClampedArray(sData.length);
+  for (let y = 0; y < bgH; y++) {
+    for (let x = 0; x < bgW; x++) {
+      let maxR = 0, maxG = 0, maxB = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = Math.max(0, Math.min(bgH - 1, y + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = Math.max(0, Math.min(bgW - 1, x + dx));
+          const idx = (ny * bgW + nx) * 4;
+          if (sData[idx] > maxR) maxR = sData[idx];
+          if (sData[idx + 1] > maxG) maxG = sData[idx + 1];
+          if (sData[idx + 2] > maxB) maxB = sData[idx + 2];
+        }
+      }
+      const outIdx = (y * bgW + x) * 4;
+      dilated[outIdx] = Math.max(120, maxR);
+      dilated[outIdx + 1] = Math.max(120, maxG);
+      dilated[outIdx + 2] = Math.max(120, maxB);
+      dilated[outIdx + 3] = 255;
+    }
+  }
+  smallImg.data.set(dilated);
+  smallCtx.putImageData(smallImg, 0, 0);
+
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = w;
+  bgCanvas.height = h;
+  const bgCtx = bgCanvas.getContext('2d', { willReadFrequently: true });
+  bgCtx.imageSmoothingEnabled = true;
+  bgCtx.imageSmoothingQuality = 'high';
+  bgCtx.drawImage(smallCanvas, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const bgData = bgCtx.getImageData(0, 0, w, h).data;
+  const px = imgData.data;
+
+  // Map UI sliders (0..100) to white cutoff and ink darkening gamma
+  const paperClean = Math.max(0, Math.min(100, settings.paperClean ?? 58));
+  const inkDarkness = Math.max(0, Math.min(100, settings.inkDarkness ?? 65));
+  const pureBlack = settings.inkMode === 'black';
+
+  // White point drops as paperClean rises (higher = aggressively removes darker paper shadows)
+  const whitePoint = 248 - paperClean * 0.92; // ~156..248
+  const softBand = 28;
+  const darkGamma = 1 + (inkDarkness / 100) * 1.9; // 1.0..2.9
+
+  for (let i = 0; i < px.length; i += 4) {
+    // Flatten uneven lighting by normalizing against local paper background
+    const bgR = bgData[i] || 255;
+    const bgG = bgData[i + 1] || 255;
+    const bgB = bgData[i + 2] || 255;
+
+    const nr = Math.min(255, (px[i] / bgR) * 255);
+    const ng = Math.min(255, (px[i + 1] / bgG) * 255);
+    const nb = Math.min(255, (px[i + 2] / bgB) * 255);
+
+    const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+
+    if (lum >= whitePoint) {
+      px[i] = 255;
+      px[i + 1] = 255;
+      px[i + 2] = 255;
+      px[i + 3] = 255;
+    } else {
+      // Smooth anti-aliased blend near paper threshold so pen edges stay crisp
+      const t = Math.max(0, Math.min(1, (whitePoint - lum) / softBand));
+      const inkWeight = t * t * (3 - 2 * t); // smoothstep
+
+      // Darken normalized ink channels
+      const dr = 255 * Math.pow(nr / 255, darkGamma);
+      const dg = 255 * Math.pow(ng / 255, darkGamma);
+      const db = 255 * Math.pow(nb / 255, darkGamma);
+
+      if (pureBlack) {
+        const gray = 255 * Math.pow(lum / 255, darkGamma * 1.15);
+        const finalGray = Math.round(255 - inkWeight * (255 - gray));
+        px[i] = finalGray;
+        px[i + 1] = finalGray;
+        px[i + 2] = finalGray;
+      } else {
+        // Gently boost ink chroma slightly so blue ballpoint stays vibrant on white paper
+        const dLum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+        const satBoost = 1.25;
+        const sr = Math.max(0, Math.min(255, dLum + (dr - dLum) * satBoost));
+        const sg = Math.max(0, Math.min(255, dLum + (dg - dLum) * satBoost));
+        const sb = Math.max(0, Math.min(255, dLum + (db - dLum) * satBoost));
+        px[i] = Math.round(255 - inkWeight * (255 - sr));
+        px[i + 1] = Math.round(255 - inkWeight * (255 - sg));
+        px[i + 2] = Math.round(255 - inkWeight * (255 - sb));
+      }
+      px[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  clearCanvas(smallCanvas);
+  clearCanvas(bgCanvas);
+  return canvas;
+};
 
 const parsePageRangeString = (str, totalPages) => {
   const result = new Set();
@@ -331,12 +482,23 @@ export default function Compressor() {
   const [enhanceSettings, setEnhanceSettings] = useState(ENHANCE_PRESETS[0].settings);
   const [isApplyingEnhance, setIsApplyingEnhance] = useState(false);
 
-  // PDF Page Picker Modal State (select specific pages or all pages)
+  // Signature Cleaner Modal State (images only, 100% browser-side)
+  const [sigModalItem, setSigModalItem] = useState(null);
+  const [sigSourceUrl, setSigSourceUrl] = useState(null);
+  const [sigSourceImg, setSigSourceImg] = useState(null);
+  const [sigSettings, setSigSettings] = useState(SIGNATURE_PRESETS[0].settings);
+  const [sigCompareOriginal, setSigCompareOriginal] = useState(false);
+  const [isApplyingSig, setIsApplyingSig] = useState(false);
+  const sigPreviewCanvasRef = useRef(null);
+
+  // PDF Page Picker / Extractor Modal State (keep pages in PDF or extract as JPGs)
   const [pageModalItem, setPageModalItem] = useState(null);
   const [pageThumbs, setPageThumbs] = useState([]);
   const [pageThumbsLoading, setPageThumbsLoading] = useState(false);
   const [pageDraftSelection, setPageDraftSelection] = useState([]);
   const [pageRangeInput, setPageRangeInput] = useState('');
+  const [isExtractingJpgs, setIsExtractingJpgs] = useState(false);
+  const [extractProgress, setExtractProgress] = useState('');
 
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -376,12 +538,36 @@ export default function Compressor() {
         if (zoomTarget) setZoomTarget(null);
         else if (cropModalItem && !isApplyingCrop) closeCropModal();
         else if (enhanceModalItem && !isApplyingEnhance) closeEnhanceModal();
-        else if (pageModalItem) closePageModal();
+        else if (sigModalItem && !isApplyingSig) closeSigModal();
+        else if (pageModalItem && !isExtractingJpgs) closePageModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zoomTarget, cropModalItem, isApplyingCrop, enhanceModalItem, isApplyingEnhance, pageModalItem]);
+  }, [zoomTarget, cropModalItem, isApplyingCrop, enhanceModalItem, isApplyingEnhance, sigModalItem, isApplyingSig, pageModalItem, isExtractingJpgs]);
+
+  // Live canvas preview update for Signature Cleaner modal
+  useEffect(() => {
+    if (!sigModalItem || !sigSourceImg || !sigPreviewCanvasRef.current) return;
+    if (sigCompareOriginal) {
+      const canvas = sigPreviewCanvasRef.current;
+      let w = sigSourceImg.naturalWidth || sigSourceImg.width;
+      let h = sigSourceImg.naturalHeight || sigSourceImg.height;
+      if (Math.max(w, h) > 900) {
+        const ratio = 900 / Math.max(w, h);
+        w = Math.max(1, Math.round(w * ratio));
+        h = Math.max(1, Math.round(h * ratio));
+      }
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(sigSourceImg, 0, 0, w, h);
+    } else {
+      renderSignatureCleanedCanvas(sigSourceImg, sigSettings, sigPreviewCanvasRef.current, 900);
+    }
+  }, [sigModalItem, sigSourceImg, sigSettings, sigCompareOriginal]);
 
   // Render high-res preview inside Zoom Lightbox (for both images & PDFs)
   useEffect(() => {
@@ -645,7 +831,9 @@ export default function Compressor() {
           file: orig,
           previewUrl: restoredUrl,
           isDataUrl: false,
-          isCropped: false
+          isCropped: false,
+          isEnhanced: false,
+          isSignatureCleaned: false
         };
       })
     );
@@ -736,12 +924,115 @@ export default function Compressor() {
           previewUrl: restoredUrl,
           isDataUrl: false,
           isCropped: false,
-          isEnhanced: false
+          isEnhanced: false,
+          isSignatureCleaned: false
         };
       })
     );
     clearResults();
     closeEnhanceModal();
+  };
+
+  // Signature Cleaner Modal Handlers (100% Browser-Side)
+  const openSigModal = async (item) => {
+    if (item.isPdf) return;
+    const url = URL.createObjectURL(item.file);
+    setSigSourceUrl(url);
+    setSigSourceImg(null);
+    setSigModalItem(item);
+    setSigSettings(SIGNATURE_PRESETS[0].settings);
+    setSigCompareOriginal(false);
+    try {
+      const img = await loadImageElement(url);
+      setSigSourceImg(img);
+    } catch (err) {
+      console.error('Failed to load signature image:', err);
+      setError('Could not load image for signature cleaning.');
+      URL.revokeObjectURL(url);
+      setSigSourceUrl(null);
+      setSigModalItem(null);
+    }
+  };
+
+  const closeSigModal = () => {
+    const oldUrl = sigSourceUrl;
+    if (oldUrl) setTimeout(() => URL.revokeObjectURL(oldUrl), 1500);
+    setSigSourceUrl(null);
+    setSigSourceImg(null);
+    setSigModalItem(null);
+    setSigCompareOriginal(false);
+  };
+
+  const applySignatureClean = async () => {
+    if (!sigModalItem || !sigSourceImg) return;
+    setIsApplyingSig(true);
+    try {
+      const cleanedCanvas = renderSignatureCleanedCanvas(sigSourceImg, sigSettings);
+      const isPng =
+        sigModalItem.file.type === 'image/png' ||
+        sigModalItem.file.name.toLowerCase().endsWith('.png');
+      const mimeType = isPng ? 'image/png' : 'image/jpeg';
+      const cleanedBlob = await canvasToBlob(cleanedCanvas, mimeType, 0.94);
+      clearCanvas(cleanedCanvas);
+
+      const cleanedFile = new File([cleanedBlob], sigModalItem.file.name, { type: mimeType });
+      const newPreviewUrl = URL.createObjectURL(cleanedFile);
+
+      setFiles((prev) =>
+        prev.map((f) => {
+          if (f.id !== sigModalItem.id) return f;
+          if (f.previewUrl && !f.isDataUrl) {
+            const stale = f.previewUrl;
+            setTimeout(() => URL.revokeObjectURL(stale), 1500);
+          }
+          return {
+            ...f,
+            originalFile: f.originalFile || f.file,
+            file: cleanedFile,
+            previewUrl: newPreviewUrl,
+            isDataUrl: false,
+            isSignatureCleaned: true
+          };
+        })
+      );
+      clearResults();
+      closeSigModal();
+    } catch (err) {
+      console.error('Signature clean failed:', err);
+      setError('Could not clean signature. Please try again.');
+    } finally {
+      setIsApplyingSig(false);
+    }
+  };
+
+  const resetSignatureForItem = () => {
+    if (!sigModalItem?.originalFile) {
+      setSigSettings(SIGNATURE_PRESETS[0].settings);
+      setSigCompareOriginal(false);
+      return;
+    }
+    const orig = sigModalItem.originalFile;
+    const restoredUrl = URL.createObjectURL(orig);
+    setFiles((prev) =>
+      prev.map((f) => {
+        if (f.id !== sigModalItem.id) return f;
+        if (f.previewUrl && !f.isDataUrl) {
+          const stale = f.previewUrl;
+          setTimeout(() => URL.revokeObjectURL(stale), 1500);
+        }
+        return {
+          ...f,
+          file: orig,
+          previewUrl: restoredUrl,
+          isDataUrl: false,
+          isCropped: false,
+          isEnhanced: false,
+          isSignatureCleaned: false
+        };
+      })
+    );
+    clearResults();
+    closeSigModal();
   };
 
   // PDF Page Picker Modal Handlers
@@ -820,6 +1111,97 @@ export default function Compressor() {
     closePageModal();
   };
 
+  const extractSelectedPagesAsJpgs = async () => {
+    if (!pageModalItem || !window.pdfjsLib || pageDraftSelection.length === 0) return;
+    const total = pageModalItem.pageCount || pageThumbs.length;
+    const cleaned = pageDraftSelection
+      .filter((p) => p >= 1 && p <= total)
+      .sort((a, b) => a - b);
+    if (cleaned.length === 0) return;
+
+    const remainingSlots = Math.max(0, MAX_QUEUE_FILES - filesRef.current.length);
+    if (remainingSlots === 0) {
+      setError(`Queue is full (${MAX_QUEUE_FILES} files max). Remove a file first to extract pages.`);
+      closePageModal();
+      return;
+    }
+
+    const pagesToExtract = cleaned.slice(0, remainingSlots);
+    const wasCapped = cleaned.length > remainingSlots;
+
+    setIsExtractingJpgs(true);
+    setExtractProgress(`Extracting 1 of ${pagesToExtract.length}...`);
+    setError('');
+
+    try {
+      const buffer = await pageModalItem.file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
+      const baseName = sanitizeFilename(pageModalItem.customName || pageModalItem.file.name) || 'document';
+      const extractedItems = [];
+
+      for (let i = 0; i < pagesToExtract.length; i++) {
+        const pageNum = pagesToExtract[i];
+        setExtractProgress(`Extracting page ${pageNum} (${i + 1}/${pagesToExtract.length})...`);
+        const page = await pdf.getPage(pageNum);
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        const maxDim = Math.max(baseViewport.width, baseViewport.height);
+        const safeScale = maxDim > 0 ? Math.min(2.0, 2200 / maxDim) : 1.8;
+        const viewport = page.getViewport({ scale: Math.max(1.0, safeScale) });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+
+        const jpgBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+        clearCanvas(canvas);
+
+        const jpgFile = new File([jpgBlob], `${baseName}_p${pageNum}.jpg`, { type: 'image/jpeg' });
+        extractedItems.push({
+          id: Math.random().toString(36).substring(7),
+          file: jpgFile,
+          originalFile: null,
+          isCropped: false,
+          isEnhanced: false,
+          isSignatureCleaned: false,
+          extractedFromPdf: true,
+          pageCount: null,
+          selectedPages: null,
+          customName: '',
+          customKb: '',
+          isPdf: false,
+          isDataUrl: false,
+          previewUrl: URL.createObjectURL(jpgFile)
+        });
+      }
+
+      if (extractedItems.length > 0) {
+        setFiles((prev) => {
+          const idx = prev.findIndex((f) => f.id === pageModalItem.id);
+          if (idx === -1) return [...prev, ...extractedItems].slice(0, MAX_QUEUE_FILES);
+          const next = [...prev];
+          next.splice(idx + 1, 0, ...extractedItems);
+          return next.slice(0, MAX_QUEUE_FILES);
+        });
+        setSelectedFileId(extractedItems[0].id);
+        clearResults();
+        if (wasCapped) {
+          setError(`Extracted first ${extractedItems.length} page(s) (queue limit is ${MAX_QUEUE_FILES} files).`);
+        }
+      }
+      closePageModal();
+    } catch (err) {
+      console.error('Failed to extract PDF pages as JPGs:', err);
+      setError('Could not extract PDF pages as JPG images. Please try again.');
+    } finally {
+      setIsExtractingJpgs(false);
+      setExtractProgress('');
+    }
+  };
+
   const generatePdfThumbnail = useCallback(async (file, id) => {
     if (!window.pdfjsLib || pendingPdfThumbsRef.current.has(id)) return;
     pendingPdfThumbsRef.current.add(id);
@@ -882,6 +1264,8 @@ export default function Compressor() {
         originalFile: null,
         isCropped: false,
         isEnhanced: false,
+        isSignatureCleaned: false,
+        extractedFromPdf: false,
         pageCount: null,
         selectedPages: null,
         customName: '',
@@ -892,7 +1276,7 @@ export default function Compressor() {
       };
     });
 
-    setFiles((prev) => [...prev, ...mapped].slice(0, 20));
+    setFiles((prev) => [...prev, ...mapped].slice(0, MAX_QUEUE_FILES));
     setSelectedFileId(mapped[mapped.length - 1].id);
   }, [clearResults]);
 
@@ -1465,6 +1849,16 @@ export default function Compressor() {
                                   Enhanced
                                 </span>
                               )}
+                              {item.isSignatureCleaned && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 flex-shrink-0">
+                                  Sign Cleaned
+                                </span>
+                              )}
+                              {item.extractedFromPdf && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex-shrink-0">
+                                  JPG Page
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-gray-400">
                               {formatBytes(item.file.size)}
@@ -1477,12 +1871,12 @@ export default function Compressor() {
                         onClick={(e) => e.stopPropagation()}
                         className="flex items-center gap-1 flex-shrink-0"
                       >
-                        {item.isPdf && item.pageCount > 1 && !isEditingThis && (
+                        {item.isPdf && item.pageCount >= 1 && !isEditingThis && (
                           <button
                             type="button"
                             disabled={isProcessing}
                             onClick={() => openPageModal(item)}
-                            title="Select specific PDF pages to extract & compress"
+                            title="Pick PDF pages or extract selected pages as individual JPGs"
                             className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors flex items-center gap-1 ${
                               item.selectedPages
                                 ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 border-blue-300 dark:border-blue-700'
@@ -1492,7 +1886,7 @@ export default function Compressor() {
                             <Layers className="w-3 h-3" />
                             {item.selectedPages
                               ? `${item.selectedPages.length}/${item.pageCount}p`
-                              : `${item.pageCount}p`}
+                              : `${item.pageCount}p / JPG`}
                           </button>
                         )}
                         {!(canMergeToPdf && mergeToSinglePdf) && !isEditingThis && (
@@ -1523,6 +1917,15 @@ export default function Compressor() {
                         )}
                         {!item.isPdf && !isEditingThis && (
                           <>
+                            <button
+                              type="button"
+                              disabled={isProcessing}
+                              onClick={() => openSigModal(item)}
+                              title="Signature Cleaner (pure white background & crisp ink)"
+                              className="p-1 text-gray-400 hover:text-indigo-500 transition-colors"
+                            >
+                              <PenTool className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               disabled={isProcessing}
@@ -1653,19 +2056,43 @@ export default function Compressor() {
                         <FileText className="w-16 h-16 text-blue-400 opacity-75" />
                       )}
 
-                      {/* Quick Zoom & Crop action pills */}
-                      <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
-                        {!singleResult && activeFile && !activeFile.isPdf && (
+                      {/* Quick Sign Clean, Crop, Extract & Zoom action pills */}
+                      <div className="absolute bottom-2 right-2 flex flex-wrap justify-end items-center gap-1.5">
+                        {!singleResult && activeFile && activeFile.isPdf && activeFile.pageCount >= 1 && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              openCropModal(activeFile);
+                              openPageModal(activeFile);
                             }}
                             className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
                           >
-                            <Crop className="w-3 h-3" /> Crop
+                            <Layers className="w-3 h-3" /> Extract JPGs
                           </button>
+                        )}
+                        {!singleResult && activeFile && !activeFile.isPdf && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSigModal(activeFile);
+                              }}
+                              className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-indigo-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+                            >
+                              <PenTool className="w-3 h-3" /> Sign Clean
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCropModal(activeFile);
+                              }}
+                              className="px-2 py-1 rounded-md bg-gray-900/75 hover:bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 backdrop-blur-sm transition-colors"
+                            >
+                              <Crop className="w-3 h-3" /> Crop
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -2333,10 +2760,210 @@ export default function Compressor() {
         </div>
       )}
 
+      {/* SIGNATURE CLEANER MODAL (100% Browser-Side, Zero Server Load) */}
+      {sigModalItem && sigSourceUrl && (
+        <div
+          onClick={() => !isApplyingSig && closeSigModal()}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[92vh] bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                  <PenTool className="w-4 h-4 text-indigo-500" />
+                  Exam Signature Cleaner
+                </p>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                  {sigModalItem.file.name} · Removes paper shadows to pure white &amp; sharpens pen ink
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isApplyingSig}
+                  onClick={resetSignatureForItem}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset
+                </button>
+                <button
+                  type="button"
+                  disabled={isApplyingSig}
+                  onClick={closeSigModal}
+                  className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 1-Tap Signature Presets */}
+            <div className="px-4 py-2.5 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 mr-1">
+                  Preset:
+                </span>
+                {SIGNATURE_PRESETS.map((preset) => {
+                  const isActive =
+                    sigSettings.paperClean === preset.settings.paperClean &&
+                    sigSettings.inkDarkness === preset.settings.inkDarkness &&
+                    sigSettings.inkMode === preset.settings.inkMode;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setSigCompareOriginal(false);
+                        setSigSettings({ ...preset.settings });
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-all ${
+                        isActive
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-indigo-400'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSigCompareOriginal((v) => !v)}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+                  sigCompareOriginal
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-gray-400'
+                }`}
+              >
+                {sigCompareOriginal ? 'Showing Original' : 'Compare Original'}
+              </button>
+            </div>
+
+            {/* Live Canvas Preview */}
+            <div className="flex-1 overflow-auto bg-gray-950 flex items-center justify-center p-4 min-h-[220px]">
+              {!sigSourceImg ? (
+                <Loader2 className="w-7 h-7 animate-spin text-indigo-400" />
+              ) : (
+                <canvas
+                  ref={sigPreviewCanvasRef}
+                  className="max-h-[44vh] max-w-full object-contain rounded shadow-lg bg-white border border-gray-700"
+                />
+              )}
+            </div>
+
+            {/* Fine-Tune Controls */}
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+              <div>
+                <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Paper Whiten</span>
+                  <span>{sigSettings.paperClean}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="15"
+                  max="90"
+                  value={sigSettings.paperClean}
+                  onChange={(e) => {
+                    setSigCompareOriginal(false);
+                    setSigSettings((prev) => ({ ...prev, paperClean: Number(e.target.value) }));
+                  }}
+                  className="w-full accent-indigo-600 cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Ink Darkness</span>
+                  <span>{sigSettings.inkDarkness}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={sigSettings.inkDarkness}
+                  onChange={(e) => {
+                    setSigCompareOriginal(false);
+                    setSigSettings((prev) => ({ ...prev, inkDarkness: Number(e.target.value) }));
+                  }}
+                  className="w-full accent-indigo-600 cursor-pointer"
+                />
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[11px] font-bold text-gray-600 dark:text-gray-300 mb-1">
+                  Ink Style
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSigCompareOriginal(false);
+                      setSigSettings((prev) => ({ ...prev, inkMode: 'original' }));
+                    }}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                      sigSettings.inkMode === 'original'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
+                    }`}
+                  >
+                    Keep Blue/Ink
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSigCompareOriginal(false);
+                      setSigSettings((prev) => ({ ...prev, inkMode: 'black' }));
+                    }}
+                    className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                      sigSettings.inkMode === 'black'
+                        ? 'bg-gray-900 dark:bg-white text-white dark:text-gray-900 border-gray-900 dark:border-white'
+                        : 'bg-gray-50 dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700'
+                    }`}
+                  >
+                    Pure Black
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-gray-500 dark:text-gray-400 hidden sm:inline">
+                Tip: Crop tightly around the signature first, then compress to 20–30 KB.
+              </span>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={isApplyingSig}
+                  onClick={closeSigModal}
+                  className="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isApplyingSig || !sigSourceImg}
+                  onClick={applySignatureClean}
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isApplyingSig ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  Apply Signature Clean
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* PDF PAGE PICKER / EXTRACTOR MODAL */}
       {pageModalItem && (
         <div
-          onClick={closePageModal}
+          onClick={() => !isExtractingJpgs && closePageModal()}
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
         >
           <div
@@ -2347,16 +2974,17 @@ export default function Compressor() {
               <div className="min-w-0">
                 <p className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
                   <Layers className="w-4 h-4 text-blue-500" />
-                  Select PDF Pages to Compress
+                  Select or Extract PDF Pages
                 </p>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                  {pageModalItem.file.name} · Leave all selected to compress the full PDF
+                  {pageModalItem.file.name} · Keep selected pages in PDF, or extract them as separate JPG files
                 </p>
               </div>
               <button
                 type="button"
+                disabled={isExtractingJpgs}
                 onClick={closePageModal}
-                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2456,26 +3084,46 @@ export default function Compressor() {
               )}
             </div>
 
-            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                {pageDraftSelection.length} of {pageModalItem.pageCount || pageThumbs.length} pages selected
+                {isExtractingJpgs
+                  ? extractProgress
+                  : `${pageDraftSelection.length} of ${pageModalItem.pageCount || pageThumbs.length} pages selected`}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
                 <button
                   type="button"
+                  disabled={isExtractingJpgs}
                   onClick={closePageModal}
-                  className="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  className="px-3.5 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  disabled={pageDraftSelection.length === 0}
+                  disabled={pageDraftSelection.length === 0 || isExtractingJpgs}
+                  onClick={extractSelectedPagesAsJpgs}
+                  title="Convert each selected PDF page into a separate JPG in your file list so you can crop, clean signatures, or compress individually"
+                  className="px-3.5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isExtractingJpgs ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5" />
+                  )}
+                  {pageDraftSelection.length === 1
+                    ? 'Extract as JPG'
+                    : `Extract ${pageDraftSelection.length} JPGs`}
+                </button>
+                <button
+                  type="button"
+                  disabled={pageDraftSelection.length === 0 || isExtractingJpgs}
                   onClick={applyPageSelection}
-                  className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
+                  title="Keep only the selected pages inside this PDF"
+                  className="px-3.5 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white shadow flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  Apply Pages
+                  Keep in PDF
                 </button>
               </div>
             </div>
