@@ -1037,7 +1037,12 @@ export default function Compressor() {
 
   // PDF Page Picker Modal Handlers
   const openPageModal = async (item) => {
-    if (!item.isPdf || !window.pdfjsLib) return;
+    if (!item.isPdf) return;
+    if (!window.pdfjsLib) {
+      setError('PDF engine is still loading — please wait a second and tap again.');
+      return;
+    }
+    setError('');
     setPageModalItem(item);
     setPageThumbs([]);
     setPageThumbsLoading(true);
@@ -1871,7 +1876,7 @@ export default function Compressor() {
                         onClick={(e) => e.stopPropagation()}
                         className="flex items-center gap-1 flex-shrink-0"
                       >
-                        {item.isPdf && item.pageCount >= 1 && !isEditingThis && (
+                        {item.isPdf && !isEditingThis && (
                           <button
                             type="button"
                             disabled={isProcessing}
@@ -1880,13 +1885,15 @@ export default function Compressor() {
                             className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors flex items-center gap-1 ${
                               item.selectedPages
                                 ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 border-blue-300 dark:border-blue-700'
-                                : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-400'
+                                : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
                             }`}
                           >
                             <Layers className="w-3 h-3" />
                             {item.selectedPages
-                              ? `${item.selectedPages.length}/${item.pageCount}p`
-                              : `${item.pageCount}p / JPG`}
+                              ? `${item.selectedPages.length}/${item.pageCount || '?'}p`
+                              : item.pageCount
+                              ? `${item.pageCount}p · Extract JPG`
+                              : 'Pages / JPG'}
                           </button>
                         )}
                         {!(canMergeToPdf && mergeToSinglePdf) && !isEditingThis && (
@@ -2058,7 +2065,7 @@ export default function Compressor() {
 
                       {/* Quick Sign Clean, Crop, Extract & Zoom action pills */}
                       <div className="absolute bottom-2 right-2 flex flex-wrap justify-end items-center gap-1.5">
-                        {!singleResult && activeFile && activeFile.isPdf && activeFile.pageCount >= 1 && (
+                        {!singleResult && activeFile && activeFile.isPdf && (
                           <button
                             type="button"
                             onClick={(e) => {
