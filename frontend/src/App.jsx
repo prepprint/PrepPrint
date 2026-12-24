@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react
 import PageMeta from './components/PageMeta';
 import ToolGuide from './components/ToolGuide';
 import { ThemeToggle } from './components/ThemeToggle';
+import { InstallAppButton } from './components/InstallAppButton';
 import { FileUpload } from './components/FileUpload';
 import Compressor from './components/Compressor';
 import DocumentScanner from './components/DocumentScanner';
@@ -186,8 +187,9 @@ export default function App() {
               <NavLink to="/pdf-merge" icon={Layers} label="PDF Merge" />
             </nav>
 
-            {/* Theme Toggle */}
-            <div className="ml-2">
+            {/* Install App & Theme Toggle */}
+            <div className="ml-2 flex items-center gap-2">
+              <InstallAppButton />
               <ThemeToggle />
             </div>
           </div>

@@ -1,0 +1,51 @@
+{
+  "name": "PrepPrint — Student PDF & Exam Toolkit",
+  "short_name": "PrepPrint",
+  "description": "Invert dark lecture slides, scan notes, format NEET/SSC/UPSC exam photos, compress, and merge PDFs in your browser.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/logo-icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "NEET 360 Tracker",
+      "short_name": "NEET 360",
+      "url": "/neet-tracker.html",
+      "icons": [{ "src": "/logo-icon.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Exam Photo Studio",
+      "short_name": "ID Studio",
+      "url": "/portrait-studio",
+      "icons": [{ "src": "/logo-icon.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "PDF Merge & Reorder",
+      "short_name": "PDF Merge",
+      "url": "/pdf-merge",
+      "icons": [{ "src": "/logo-icon.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Compress & Clean",
+      "short_name": "Compress",
+      "url": "/compress",
+      "icons": [{ "src": "/logo-icon.png", "sizes": "192x192" }]
+    }
+  ]
+}

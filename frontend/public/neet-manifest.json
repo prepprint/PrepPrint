@@ -1,0 +1,25 @@
+{
+  "name": "NEET 360 Syllabus & Study Tracker",
+  "short_name": "NEET 360",
+  "description": "Track all 71 rationalised NMC NEET chapters, locked 3-day study forecast, backlogs, and mock test cycles.",
+  "start_url": "/neet-tracker.html",
+  "scope": "/neet-tracker.html",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0d0e11",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/logo-icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
