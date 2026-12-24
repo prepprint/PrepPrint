@@ -13,7 +13,7 @@ import TermsOfService from './components/TermsOfService';
 import About from './components/About';
 import Contact from './components/Contact';
 import PdfOrganizer from './components/PdfOrganizer';
-import { Home, Minimize2, Crop, LayoutTemplate, Scissors, Layers } from 'lucide-react';
+import { Home, Minimize2, Crop, LayoutTemplate, Scissors, Layers, ArrowUpRight, CheckCircle2 } from 'lucide-react';
 
 // Auto-enables Dec 20–26 and vanishes automatically at 12:00 AM on Dec 27
 function isChristmasSeason() {
@@ -81,6 +81,31 @@ function LandingPage({ festive }) {
       </div>
       <div className="w-full">
         <FileUpload />
+      </div>
+
+      {/* Companion Study Tool Callout — NEET 360 Tracker */}
+      <div className="w-full max-w-4xl mx-auto mt-8 px-1">
+        <a
+          href="/neet-tracker.html"
+          className="group flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl border border-gray-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 hover:border-blue-500/50 transition-all"
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-400">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Free Companion App · 100% Private in Your Browser</span>
+            </div>
+            <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white">
+              NEET 360 Syllabus &amp; 3-Day Study Tracker
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-400">
+              Track all 71 rationalised NMC chapters, build daily 6-hour topic targets, manage backlogs, and stay ahead of your 14-day mock cycle.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-gray-900 text-white dark:bg-white dark:text-slate-900 group-hover:bg-blue-600 group-hover:text-white dark:group-hover:bg-blue-500 dark:group-hover:text-white transition-colors shrink-0 self-start sm:self-center">
+            <span>Open Tracker</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </span>
+        </a>
       </div>
     </div>
   );
@@ -191,6 +216,7 @@ export default function App() {
           <div className="flex flex-col md:flex-row justify-center items-center gap-4 text-xs text-gray-500 dark:text-slate-400">
             <p>© 2026 PrepPrint.in. All rights reserved.</p>
             <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 font-medium">
+              <a href="/neet-tracker.html" className="hover:text-blue-500 transition-colors">NEET 360 Tracker</a>
               <Link to="/about" className="hover:text-blue-500 transition-colors">About</Link>
               <Link to="/contact" className="hover:text-blue-500 transition-colors">Contact</Link>
               <Link to="/privacy" className="hover:text-blue-500 transition-colors">Privacy Policy</Link>
