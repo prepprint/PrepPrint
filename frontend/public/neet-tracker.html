@@ -270,9 +270,13 @@
         <button id="navWizardBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-medium transition">Settings</button>
       </nav>
 
-      <!-- Right: Mobile Pill + Theme Toggle -->
+      <!-- Right: Mobile Pill + Install + Theme Toggle -->
       <div class="flex items-center gap-2 shrink-0">
         <span id="mobileActivePill" class="md:hidden px-2 py-1 rounded-md text-[11px] font-semibold surface-subtle tabular">0 Active</span>
+        <button id="installNeetAppBtn" type="button" class="hidden items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 hover:opacity-90 transition shrink-0" title="Install NEET 360 on your home screen">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+          <span>Install</span>
+        </button>
         <button id="themeToggleBtn" type="button" aria-label="Toggle Light/Dark Theme" class="p-2 rounded-lg surface-subtle text-[var(--text-muted)] hover:text-[var(--text)] transition" title="Switch light / dark theme">
           <svg id="themeIconSun" class="w-4 h-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <svg id="themeIconMoon" class="w-4 h-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -4159,6 +4163,64 @@
       switchView(appState.lastActiveView || "dashboard");
     });
   </script>
-  <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
+  <script>
+    (function () {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+
+      const installBtn = document.getElementById('installNeetAppBtn');
+      if (!installBtn) return;
+
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      if (isStandalone) return;
+
+      const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+      let deferredPrompt = null;
+
+      function showInstallBtn() {
+        installBtn.classList.remove('hidden');
+        installBtn.classList.add('inline-flex');
+      }
+
+      function hideInstallBtn() {
+        installBtn.classList.add('hidden');
+        installBtn.classList.remove('inline-flex');
+      }
+
+      if (isIos) {
+        showInstallBtn();
+      }
+
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        showInstallBtn();
+      });
+
+      window.addEventListener('appinstalled', () => {
+        deferredPrompt = null;
+        hideInstallBtn();
+      });
+
+      installBtn.addEventListener('click', async () => {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          try {
+            const { outcome } = await deferredPrompt.userChoice;
+            if (outcome === 'accepted') {
+              hideInstallBtn();
+              if (typeof showToast === 'function') showToast('NEET 360 installed to your home screen.', 'success');
+            }
+          } catch (err) {}
+          deferredPrompt = null;
+        } else if (isIos) {
+          if (typeof showToast === 'function') {
+            showToast('Tap Share → Add to Home Screen to install NEET 360.', 'info');
+          }
+        }
+      });
+    })();
+  </script>
 </body>
 </html>
