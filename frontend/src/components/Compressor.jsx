@@ -458,13 +458,19 @@ export default function Compressor() {
   const [editingResultValue, setEditingResultValue] = useState('');
   const [error, setError] = useState('');
 
-  // Zoom Lightbox State
+  // Zoom Lightbox State (Cursor-anchored wheel zoom, pan & pinch)
   const [zoomTarget, setZoomTarget] = useState(null);
   const [zoomLevel, setZoomLevel] = useState(1);
+  const [zoomPan, setZoomPan] = useState({ x: 0, y: 0 });
+  const [isZoomPanning, setIsZoomPanning] = useState(false);
   const [zoomImgSrc, setZoomImgSrc] = useState(null);
   const [zoomLoading, setZoomLoading] = useState(false);
   const [zoomPage, setZoomPage] = useState(1);
   const [zoomTotalPages, setZoomTotalPages] = useState(1);
+  const zoomViewportRef = useRef(null);
+  const zoomTransformRef = useRef({ scale: 1, x: 0, y: 0 });
+  const zoomPanDragRef = useRef(null);
+  const zoomPinchRef = useRef(null);
 
   // Image Crop Modal State
   const [cropModalItem, setCropModalItem] = useState(null);
@@ -531,7 +537,48 @@ export default function Compressor() {
     };
   }, []);
 
-  // Close modals with Escape key
+  const applyZoomTransform = useCallback((nextScale, nextX = 0, nextY = 0) => {
+    const clamped = Math.max(0.5, Math.min(6, Number(nextScale.toFixed(3))));
+    const finalX = clamped <= 1 ? 0 : nextX;
+    const finalY = clamped <= 1 ? 0 : nextY;
+    zoomTransformRef.current = { scale: clamped, x: finalX, y: finalY };
+    setZoomLevel(clamped);
+    setZoomPan({ x: finalX, y: finalY });
+  }, []);
+
+  const zoomAtPoint = useCallback((nextScale, clientX, clientY) => {
+    const vp = zoomViewportRef.current;
+    const { scale: oldScale, x: oldX, y: oldY } = zoomTransformRef.current;
+    const clamped = Math.max(0.5, Math.min(6, Number(nextScale.toFixed(3))));
+    if (!vp || clamped <= 1) {
+      applyZoomTransform(clamped, 0, 0);
+      return;
+    }
+    const rect = vp.getBoundingClientRect();
+    const px = clientX - rect.left - rect.width / 2;
+    const py = clientY - rect.top - rect.height / 2;
+    const ratio = clamped / oldScale;
+    const newX = px - (px - oldX) * ratio;
+    const newY = py - (py - oldY) * ratio;
+    applyZoomTransform(clamped, newX, newY);
+  }, [applyZoomTransform]);
+
+  // Attach non-passive wheel listener for smooth cursor-anchored zoom in Lightbox
+  useEffect(() => {
+    if (!zoomTarget) return;
+    const vp = zoomViewportRef.current;
+    if (!vp) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const { scale } = zoomTransformRef.current;
+      const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
+      zoomAtPoint(scale * factor, e.clientX, e.clientY);
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [zoomTarget, zoomImgSrc, zoomAtPoint]);
+
+  // Close modals with Escape key + Zoom Lightbox keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -540,11 +587,26 @@ export default function Compressor() {
         else if (enhanceModalItem && !isApplyingEnhance) closeEnhanceModal();
         else if (sigModalItem && !isApplyingSig) closeSigModal();
         else if (pageModalItem && !isExtractingJpgs) closePageModal();
+      } else if (zoomTarget) {
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          applyZoomTransform(zoomTransformRef.current.scale * 1.25, zoomTransformRef.current.x, zoomTransformRef.current.y);
+        } else if (e.key === '-') {
+          e.preventDefault();
+          applyZoomTransform(zoomTransformRef.current.scale / 1.25, zoomTransformRef.current.x, zoomTransformRef.current.y);
+        } else if (e.key === '0') {
+          e.preventDefault();
+          applyZoomTransform(1, 0, 0);
+        } else if (e.key === 'ArrowLeft' && zoomTotalPages > 1 && !zoomLoading) {
+          setZoomPage((p) => Math.max(1, p - 1));
+        } else if (e.key === 'ArrowRight' && zoomTotalPages > 1 && !zoomLoading) {
+          setZoomPage((p) => Math.min(zoomTotalPages, p + 1));
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zoomTarget, cropModalItem, isApplyingCrop, enhanceModalItem, isApplyingEnhance, sigModalItem, isApplyingSig, pageModalItem, isExtractingJpgs]);
+  }, [zoomTarget, zoomTotalPages, zoomLoading, applyZoomTransform, cropModalItem, isApplyingCrop, enhanceModalItem, isApplyingEnhance, sigModalItem, isApplyingSig, pageModalItem, isExtractingJpgs]);
 
   // Live canvas preview update for Signature Cleaner modal
   useEffect(() => {
@@ -621,10 +683,79 @@ export default function Compressor() {
   }, [zoomTarget, zoomPage]);
 
   const openZoomModal = ({ title, subtitle, src, pdfSource = null }) => {
-    setZoomLevel(1);
+    applyZoomTransform(1, 0, 0);
     setZoomPage(1);
     setZoomTotalPages(1);
     setZoomTarget({ title, subtitle, src, pdfSource });
+  };
+
+  const handleZoomPointerDown = (e) => {
+    if (e.pointerType === 'touch' && !e.isPrimary) return;
+    if (zoomTransformRef.current.scale <= 1) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsZoomPanning(true);
+    zoomPanDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: zoomTransformRef.current.x,
+      originY: zoomTransformRef.current.y
+    };
+  };
+
+  const handleZoomPointerMove = (e) => {
+    const drag = zoomPanDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    applyZoomTransform(zoomTransformRef.current.scale, drag.originX + dx, drag.originY + dy);
+  };
+
+  const handleZoomPointerUp = (e) => {
+    if (zoomPanDragRef.current && zoomPanDragRef.current.pointerId === e.pointerId) {
+      zoomPanDragRef.current = null;
+      setIsZoomPanning(false);
+    }
+  };
+
+  const handleZoomDoubleClick = (e) => {
+    if (zoomTransformRef.current.scale > 1.05) {
+      applyZoomTransform(1, 0, 0);
+    } else {
+      zoomAtPoint(2.5, e.clientX, e.clientY);
+    }
+  };
+
+  const handleZoomTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      const [t1, t2] = e.touches;
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      zoomPinchRef.current = {
+        startDist: Math.max(1, dist),
+        startScale: zoomTransformRef.current.scale
+      };
+      zoomPanDragRef.current = null;
+      setIsZoomPanning(false);
+    }
+  };
+
+  const handleZoomTouchMove = (e) => {
+    if (e.touches.length === 2 && zoomPinchRef.current) {
+      e.preventDefault();
+      const [t1, t2] = e.touches;
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      const nextScale = zoomPinchRef.current.startScale * (dist / zoomPinchRef.current.startDist);
+      zoomAtPoint(nextScale, midX, midY);
+    }
+  };
+
+  const handleZoomTouchEnd = (e) => {
+    if (e.touches.length < 2) {
+      zoomPinchRef.current = null;
+    }
   };
 
   const openCropModal = (item) => {
@@ -2379,7 +2510,7 @@ export default function Compressor() {
                     <button
                       type="button"
                       disabled={zoomPage <= 1 || zoomLoading}
-                      onClick={() => setZoomPage((p) => Math.max(1, p - 1))}
+                      onClick={() => { applyZoomTransform(1, 0, 0); setZoomPage((p) => Math.max(1, p - 1)); }}
                       className="p-0.5 hover:text-blue-500 disabled:opacity-30"
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -2388,7 +2519,7 @@ export default function Compressor() {
                     <button
                       type="button"
                       disabled={zoomPage >= zoomTotalPages || zoomLoading}
-                      onClick={() => setZoomPage((p) => Math.min(zoomTotalPages, p + 1))}
+                      onClick={() => { applyZoomTransform(1, 0, 0); setZoomPage((p) => Math.min(zoomTotalPages, p + 1)); }}
                       className="p-0.5 hover:text-blue-500 disabled:opacity-30"
                     >
                       <ChevronRight className="w-4 h-4" />
@@ -2400,25 +2531,25 @@ export default function Compressor() {
                   <button
                     type="button"
                     disabled={zoomLevel <= 0.5}
-                    onClick={() => setZoomLevel((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                    title="Zoom out"
+                    onClick={() => applyZoomTransform(zoomTransformRef.current.scale / 1.25, zoomTransformRef.current.x, zoomTransformRef.current.y)}
+                    title="Zoom out (-)"
                     className="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30"
                   >
                     <ZoomOut className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setZoomLevel(1)}
-                    title="Reset zoom"
-                    className="px-2.5 py-1 text-xs font-black text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 border-x border-gray-200 dark:border-gray-700"
+                    onClick={() => applyZoomTransform(1, 0, 0)}
+                    title="Reset zoom (0)"
+                    className="px-2.5 py-1 text-xs font-black text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 border-x border-gray-200 dark:border-gray-700 tabular-nums"
                   >
                     {Math.round(zoomLevel * 100)}%
                   </button>
                   <button
                     type="button"
-                    disabled={zoomLevel >= 3}
-                    onClick={() => setZoomLevel((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                    title="Zoom in"
+                    disabled={zoomLevel >= 6}
+                    onClick={() => applyZoomTransform(zoomTransformRef.current.scale * 1.25, zoomTransformRef.current.x, zoomTransformRef.current.y)}
+                    title="Zoom in (+)"
                     className="p-1.5 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-30"
                   >
                     <ZoomIn className="w-4 h-4" />
@@ -2435,27 +2566,49 @@ export default function Compressor() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto bg-slate-100 dark:bg-slate-950 p-4 flex items-center justify-center min-h-[300px]">
+            <div
+              ref={zoomViewportRef}
+              onPointerDown={handleZoomPointerDown}
+              onPointerMove={handleZoomPointerMove}
+              onPointerUp={handleZoomPointerUp}
+              onPointerCancel={handleZoomPointerUp}
+              onDoubleClick={handleZoomDoubleClick}
+              onTouchStart={handleZoomTouchStart}
+              onTouchMove={handleZoomTouchMove}
+              onTouchEnd={handleZoomTouchEnd}
+              className={`relative flex-1 overflow-hidden bg-slate-100 dark:bg-slate-950 p-4 flex items-center justify-center min-h-[340px] sm:min-h-[460px] select-none touch-none ${
+                zoomLevel > 1
+                  ? isZoomPanning
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : 'cursor-zoom-in'
+              }`}
+            >
               {zoomLoading ? (
                 <div className="flex items-center gap-2 text-sm font-bold text-gray-500">
                   <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
                   Rendering sharp preview...
                 </div>
               ) : zoomImgSrc ? (
-                <div className="m-auto flex items-center justify-center">
-                  <img
-                    src={zoomImgSrc}
-                    alt={zoomTarget.title}
-                    className="rounded shadow-lg bg-white transition-all duration-150"
-                    style={
-                      zoomLevel === 1
-                        ? { maxHeight: '72vh', maxWidth: '100%', objectFit: 'contain' }
-                        : { width: `${Math.round(zoomLevel * 600)}px`, maxWidth: 'none', height: 'auto' }
-                    }
-                  />
-                </div>
+                <img
+                  src={zoomImgSrc}
+                  alt={zoomTarget.title}
+                  draggable={false}
+                  className="rounded shadow-lg bg-white max-h-[72vh] max-w-full object-contain pointer-events-none will-change-transform"
+                  style={{
+                    transform: `translate3d(${zoomPan.x}px, ${zoomPan.y}px, 0) scale(${zoomLevel})`,
+                    transformOrigin: 'center center',
+                    transition: isZoomPanning ? 'none' : 'transform 60ms ease-out'
+                  }}
+                />
               ) : (
                 <p className="text-sm text-gray-400">Preview unavailable for this file.</p>
+              )}
+
+              {zoomImgSrc && !zoomLoading && (
+                <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[11px] font-medium text-white/90 whitespace-nowrap shadow-sm">
+                  Scroll to zoom at cursor · Drag to pan · Double-click to {zoomLevel > 1.05 ? 'reset' : 'zoom'}
+                </div>
               )}
             </div>
           </div>

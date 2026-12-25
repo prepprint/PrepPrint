@@ -17,6 +17,13 @@ import {
   CheckCircle2,
   AlertCircle,
   GripVertical,
+  Eye,
+  X,
+  ZoomIn,
+  ZoomOut,
+  CheckSquare,
+  Square,
+  Undo2,
 } from 'lucide-react';
 
 const SOURCE_BADGE_COLORS = [
@@ -94,7 +101,24 @@ export default function PdfOrganizer() {
   const [dragIndex, setDragIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
+  // Multi-select & 1-step Undo state
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState(null);
+  const [undoSnapshot, setUndoSnapshot] = useState(null);
+
+  // High-res Page Preview Lightbox state (cursor-anchored zoom + pan + pinch)
+  const [previewIdx, setPreviewIdx] = useState(null);
+  const [previewSrc, setPreviewSrc] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 });
+  const [isPreviewPanning, setIsPreviewPanning] = useState(false);
+
   const fileInputRef = useRef(null);
+  const previewViewportRef = useRef(null);
+  const previewTransformRef = useRef({ scale: 1, x: 0, y: 0 });
+  const previewPanDragRef = useRef(null);
+  const previewPinchRef = useRef(null);
 
   useEffect(() => {
     if (window.pdfjsLib) {
@@ -252,10 +276,285 @@ export default function PdfOrganizer() {
     disabled: isLoadingFiles || isBuilding,
   });
 
-  const movePage = (fromIdx, toIdx) => {
-    if (toIdx < 0 || toIdx >= pages.length || fromIdx === toIdx) return;
+  const applyPreviewTransform = useCallback((nextScale, nextX = 0, nextY = 0) => {
+    const clamped = Math.max(0.5, Math.min(6, Number(nextScale.toFixed(3))));
+    const finalX = clamped <= 1 ? 0 : nextX;
+    const finalY = clamped <= 1 ? 0 : nextY;
+    previewTransformRef.current = { scale: clamped, x: finalX, y: finalY };
+    setPreviewZoom(clamped);
+    setPreviewPan({ x: finalX, y: finalY });
+  }, []);
+
+  const zoomPreviewAtPoint = useCallback((nextScale, clientX, clientY) => {
+    const vp = previewViewportRef.current;
+    const { scale: oldScale, x: oldX, y: oldY } = previewTransformRef.current;
+    const clamped = Math.max(0.5, Math.min(6, Number(nextScale.toFixed(3))));
+    if (!vp || clamped <= 1) {
+      applyPreviewTransform(clamped, 0, 0);
+      return;
+    }
+    const rect = vp.getBoundingClientRect();
+    const px = clientX - rect.left - rect.width / 2;
+    const py = clientY - rect.top - rect.height / 2;
+    const ratio = clamped / oldScale;
+    applyPreviewTransform(clamped, px - (px - oldX) * ratio, py - (py - oldY) * ratio);
+  }, [applyPreviewTransform]);
+
+  const previewPage = previewIdx !== null ? pages[previewIdx] || null : null;
+
+  // Render high-res preview on demand when Lightbox opens or page changes
+  useEffect(() => {
+    if (!previewPage) {
+      setPreviewSrc(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrlToRevoke = null;
+
+    const loadHighRes = async () => {
+      const src = sourcesRef.current[previewPage.sourceId];
+      if (!src) {
+        setPreviewSrc(previewPage.thumbUrl);
+        return;
+      }
+
+      if (previewPage.kind === 'image') {
+        objectUrlToRevoke = URL.createObjectURL(src.file);
+        if (!cancelled) {
+          setPreviewSrc(objectUrlToRevoke);
+          setPreviewLoading(false);
+        }
+        return;
+      }
+
+      if (!window.pdfjsLib) {
+        setPreviewSrc(previewPage.thumbUrl);
+        return;
+      }
+
+      setPreviewLoading(true);
+      try {
+        const pdf = await window.pdfjsLib.getDocument({ data: src.bytes.slice() }).promise;
+        if (cancelled) return;
+        const page = await pdf.getPage(previewPage.origPageNum);
+        const viewport = page.getViewport({ scale: 2.0 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        clearCanvas(canvas);
+        if (!cancelled) setPreviewSrc(dataUrl);
+      } catch (err) {
+        console.error('High-res preview failed:', err);
+        if (!cancelled) setPreviewSrc(previewPage.thumbUrl);
+      } finally {
+        if (!cancelled) setPreviewLoading(false);
+      }
+    };
+
+    loadHighRes();
+    return () => {
+      cancelled = true;
+      if (objectUrlToRevoke) setTimeout(() => URL.revokeObjectURL(objectUrlToRevoke), 1500);
+    };
+  }, [previewPage?.id]);
+
+  // Cursor-anchored mouse-wheel zoom inside Lightbox
+  useEffect(() => {
+    if (previewIdx === null) return;
+    const vp = previewViewportRef.current;
+    if (!vp) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
+      zoomPreviewAtPoint(previewTransformRef.current.scale * factor, e.clientX, e.clientY);
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [previewIdx, previewSrc, zoomPreviewAtPoint]);
+
+  // Keyboard shortcuts inside Lightbox
+  useEffect(() => {
+    if (previewIdx === null) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setPreviewIdx(null);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        applyPreviewTransform(1, 0, 0);
+        setPreviewIdx((i) => (i !== null ? Math.max(0, i - 1) : null));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        applyPreviewTransform(1, 0, 0);
+        setPreviewIdx((i) => (i !== null ? Math.min(pages.length - 1, i + 1) : null));
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        applyPreviewTransform(previewTransformRef.current.scale * 1.25, previewTransformRef.current.x, previewTransformRef.current.y);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        applyPreviewTransform(previewTransformRef.current.scale / 1.25, previewTransformRef.current.x, previewTransformRef.current.y);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        applyPreviewTransform(1, 0, 0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewIdx, pages.length, applyPreviewTransform]);
+
+  const openPagePreview = (idx) => {
+    applyPreviewTransform(1, 0, 0);
+    setPreviewIdx(idx);
+  };
+
+  const handlePreviewPointerDown = (e) => {
+    if (e.pointerType === 'touch' && !e.isPrimary) return;
+    if (previewTransformRef.current.scale <= 1) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsPreviewPanning(true);
+    previewPanDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: previewTransformRef.current.x,
+      originY: previewTransformRef.current.y,
+    };
+  };
+
+  const handlePreviewPointerMove = (e) => {
+    const drag = previewPanDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    applyPreviewTransform(
+      previewTransformRef.current.scale,
+      drag.originX + (e.clientX - drag.startX),
+      drag.originY + (e.clientY - drag.startY)
+    );
+  };
+
+  const handlePreviewPointerUp = (e) => {
+    if (previewPanDragRef.current && previewPanDragRef.current.pointerId === e.pointerId) {
+      previewPanDragRef.current = null;
+      setIsPreviewPanning(false);
+    }
+  };
+
+  const handlePreviewTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      const [t1, t2] = e.touches;
+      previewPinchRef.current = {
+        startDist: Math.max(1, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
+        startScale: previewTransformRef.current.scale,
+      };
+      previewPanDragRef.current = null;
+      setIsPreviewPanning(false);
+    }
+  };
+
+  const handlePreviewTouchMove = (e) => {
+    if (e.touches.length === 2 && previewPinchRef.current) {
+      e.preventDefault();
+      const [t1, t2] = e.touches;
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      zoomPreviewAtPoint(
+        previewPinchRef.current.startScale * (dist / previewPinchRef.current.startDist),
+        midX,
+        midY
+      );
+    }
+  };
+
+  const handlePreviewTouchEnd = (e) => {
+    if (e.touches.length < 2) previewPinchRef.current = null;
+  };
+
+  const commitPages = (updater) => {
     setLastResultInfo('');
     setPages((prev) => {
+      setUndoSnapshot(prev);
+      return updater(prev);
+    });
+  };
+
+  const handleUndo = () => {
+    if (!undoSnapshot) return;
+    setPages(undoSnapshot);
+    setUndoSnapshot(null);
+    setSelectedIds(new Set());
+    setLastResultInfo('');
+  };
+
+  const toggleSelectPage = (id, idx, shiftKey) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdx !== null && lastSelectedIdx !== idx) {
+        const start = Math.min(lastSelectedIdx, idx);
+        const end = Math.max(lastSelectedIdx, idx);
+        for (let i = start; i <= end; i++) {
+          if (pages[i]) next.add(pages[i].id);
+        }
+      } else if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  };
+
+  const selectAllPages = () => {
+    setSelectedIds(new Set(pages.map((p) => p.id)));
+  };
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setLastSelectedIdx(null);
+  };
+
+  const rotateSelectedPages = () => {
+    if (selectedIds.size === 0) return;
+    commitPages((prev) =>
+      prev.map((p) => (selectedIds.has(p.id) ? { ...p, rotation: (p.rotation + 90) % 360 } : p))
+    );
+  };
+
+  const duplicateSelectedPages = () => {
+    if (selectedIds.size === 0) return;
+    commitPages((prev) => {
+      const next = [];
+      prev.forEach((p) => {
+        next.push(p);
+        if (selectedIds.has(p.id)) {
+          next.push({
+            ...p,
+            id: `${p.sourceId}_dup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          });
+        }
+      });
+      return next;
+    });
+    clearSelection();
+  };
+
+  const deleteSelectedPages = () => {
+    if (selectedIds.size === 0) return;
+    commitPages((prev) => prev.filter((p) => !selectedIds.has(p.id)));
+    clearSelection();
+    setPreviewIdx(null);
+  };
+
+  const movePage = (fromIdx, toIdx) => {
+    if (toIdx < 0 || toIdx >= pages.length || fromIdx === toIdx) return;
+    commitPages((prev) => {
       const next = [...prev];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
@@ -264,15 +563,13 @@ export default function PdfOrganizer() {
   };
 
   const rotatePage = (id) => {
-    setLastResultInfo('');
-    setPages((prev) =>
+    commitPages((prev) =>
       prev.map((p) => (p.id === id ? { ...p, rotation: (p.rotation + 90) % 360 } : p))
     );
   };
 
   const duplicatePage = (idx) => {
-    setLastResultInfo('');
-    setPages((prev) => {
+    commitPages((prev) => {
       const target = prev[idx];
       if (!target) return prev;
       const copy = {
@@ -286,24 +583,37 @@ export default function PdfOrganizer() {
   };
 
   const deletePage = (id) => {
-    setLastResultInfo('');
-    setPages((prev) => prev.filter((p) => p.id !== id));
+    commitPages((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      if (previewIdx !== null) {
+        if (next.length === 0) setPreviewIdx(null);
+        else if (previewIdx >= next.length) setPreviewIdx(next.length - 1);
+      }
+      return next;
+    });
+    setSelectedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   };
 
   const reverseAllPages = () => {
-    setLastResultInfo('');
-    setPages((prev) => [...prev].reverse());
+    commitPages((prev) => [...prev].reverse());
   };
 
   const rotateAllPages = () => {
-    setLastResultInfo('');
-    setPages((prev) => prev.map((p) => ({ ...p, rotation: (p.rotation + 90) % 360 })));
+    commitPages((prev) => prev.map((p) => ({ ...p, rotation: (p.rotation + 90) % 360 })));
   };
 
   const clearAll = () => {
     sourcesRef.current = {};
     sourceCountRef.current = 0;
     setPages([]);
+    setSelectedIds(new Set());
+    setUndoSnapshot(null);
+    setPreviewIdx(null);
     setLastResultInfo('');
     setError('');
   };
@@ -499,6 +809,17 @@ export default function PdfOrganizer() {
               >
                 <RotateCw className="w-3.5 h-3.5" /> Rotate All
               </button>
+              {undoSnapshot && (
+                <button
+                  type="button"
+                  disabled={isLoadingFiles || isBuilding}
+                  onClick={handleUndo}
+                  title="Undo last page change"
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-bold flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  <Undo2 className="w-3.5 h-3.5" /> Undo
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isLoadingFiles || isBuilding}
@@ -555,9 +876,51 @@ export default function PdfOrganizer() {
             </div>
           )}
 
+          {/* Multi-Select Batch Action Bar */}
+          {selectedIds.size > 0 && (
+            <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/90 dark:bg-blue-950/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-blue-800 dark:text-blue-200">
+                <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>{selectedIds.size} of {pages.length} selected</span>
+                <button
+                  type="button"
+                  onClick={selectedIds.size === pages.length ? clearSelection : selectAllPages}
+                  className="ml-1 underline text-[11px] font-bold text-blue-700 dark:text-blue-300"
+                >
+                  {selectedIds.size === pages.length ? 'Clear' : 'Select All'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={rotateSelectedPages}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 text-gray-800 dark:text-gray-200 hover:bg-blue-100/60 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1"
+                >
+                  <RotateCw className="w-3.5 h-3.5" /> Rotate
+                </button>
+                <button
+                  type="button"
+                  onClick={duplicateSelectedPages}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 text-gray-800 dark:text-gray-200 hover:bg-blue-100/60 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Duplicate
+                </button>
+                <button
+                  type="button"
+                  onClick={deleteSelectedPages}
+                  className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Reorderable Page Thumbnail Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-            {pages.map((page, idx) => (
+            {pages.map((page, idx) => {
+              const isSelected = selectedIds.has(page.id);
+              return (
               <div
                 key={page.id}
                 draggable
@@ -586,24 +949,47 @@ export default function PdfOrganizer() {
                     ? 'border-blue-500 ring-2 ring-blue-500/30 scale-[1.02]'
                     : dragIndex === idx
                     ? 'opacity-40 border-gray-300 dark:border-slate-700'
+                    : isSelected
+                    ? 'border-blue-500 ring-2 ring-blue-500/25'
                     : 'border-gray-200 dark:border-slate-800 hover:border-blue-400'
                 }`}
               >
-                {/* Top Strip: New Page # & Source Badge */}
+                {/* Top Strip: Select Checkbox, New Page # & Source Badge */}
                 <div className="px-2 py-1.5 bg-gray-50 dark:bg-slate-950/70 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between gap-1">
-                  <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-gray-800 dark:text-gray-100">
-                    <GripVertical className="w-3 h-3 text-gray-400" />#{idx + 1}
-                  </span>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSelectPage(page.id, idx, e.shiftKey);
+                      }}
+                      title="Select page (Shift+Click for range)"
+                      className={`p-0.5 rounded transition-colors ${
+                        isSelected
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-gray-400 hover:text-blue-500'
+                      }`}
+                    >
+                      {isSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+                    </button>
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-gray-800 dark:text-gray-100">
+                      <GripVertical className="w-3 h-3 text-gray-400" />#{idx + 1}
+                    </span>
+                  </div>
                   <span
                     title={`${page.sourceName} (Page ${page.origPageNum})`}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold truncate max-w-[115px] ${page.colorClass}`}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold truncate max-w-[100px] ${page.colorClass}`}
                   >
                     {page.sourceName}
                   </span>
                 </div>
 
-                {/* Thumbnail Preview */}
-                <div className="h-40 bg-gray-100 dark:bg-slate-950 flex items-center justify-center p-2 overflow-hidden relative">
+                {/* Thumbnail Preview (Click to open full-page zoomable preview) */}
+                <div
+                  onClick={() => openPagePreview(idx)}
+                  title="Click to inspect full page"
+                  className="h-40 bg-gray-100 dark:bg-slate-950 flex items-center justify-center p-2 overflow-hidden relative cursor-zoom-in"
+                >
                   <img
                     src={page.thumbUrl}
                     alt={`Page ${idx + 1}`}
@@ -611,6 +997,17 @@ export default function PdfOrganizer() {
                     style={{ transform: `rotate(${page.rotation}deg)` }}
                     className="max-h-full max-w-full object-contain rounded shadow-sm bg-white transition-transform duration-150 select-none pointer-events-none"
                   />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openPagePreview(idx);
+                    }}
+                    title="Inspect full page"
+                    className="absolute top-1.5 right-1.5 p-1.5 rounded-lg bg-black/60 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-blue-600"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
                   {page.rotation !== 0 && (
                     <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-gray-900/75 text-white text-[9px] font-bold">
                       {page.rotation}°
@@ -669,12 +1066,171 @@ export default function PdfOrganizer() {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <p className="text-center text-[11px] text-gray-500 dark:text-slate-400 pt-1">
-            Tip: Drag any page card to reorder on desktop, or tap ← / → on mobile. Original PDF text and vector formulas stay 100% sharp.
+            Tip: Click any page to zoom &amp; inspect, Shift+Click checkboxes for batch actions, or drag cards to reorder.
           </p>
+        </div>
+      )}
+
+      {/* HIGH-RES PAGE PREVIEW LIGHTBOX */}
+      {previewPage && (
+        <div
+          onClick={() => setPreviewIdx(null)}
+          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[92vh] bg-white dark:bg-slate-950 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">
+                  Page #{previewIdx + 1} of {pages.length} · {previewPage.sourceName}
+                </h4>
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Original page {previewPage.origPageNum}
+                  {previewPage.rotation ? ` · Rotated ${previewPage.rotation}°` : ''}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {pages.length > 1 && (
+                  <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-xs font-bold text-gray-700 dark:text-slate-200">
+                    <button
+                      type="button"
+                      disabled={previewIdx <= 0}
+                      onClick={() => {
+                        applyPreviewTransform(1, 0, 0);
+                        setPreviewIdx((i) => Math.max(0, i - 1));
+                      }}
+                      className="p-0.5 hover:text-blue-500 disabled:opacity-30"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="tabular-nums">{previewIdx + 1} / {pages.length}</span>
+                    <button
+                      type="button"
+                      disabled={previewIdx >= pages.length - 1}
+                      onClick={() => {
+                        applyPreviewTransform(1, 0, 0);
+                        setPreviewIdx((i) => Math.min(pages.length - 1, i + 1));
+                      }}
+                      className="p-0.5 hover:text-blue-500 disabled:opacity-30"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={previewZoom <= 0.5}
+                    onClick={() => applyPreviewTransform(previewTransformRef.current.scale / 1.25, previewTransformRef.current.x, previewTransformRef.current.y)}
+                    title="Zoom out (-)"
+                    className="p-1.5 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-30"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreviewTransform(1, 0, 0)}
+                    title="Reset zoom (0)"
+                    className="px-2 py-1 text-xs font-black text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700 border-x border-gray-200 dark:border-slate-700 tabular-nums"
+                  >
+                    {Math.round(previewZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    disabled={previewZoom >= 6}
+                    onClick={() => applyPreviewTransform(previewTransformRef.current.scale * 1.25, previewTransformRef.current.x, previewTransformRef.current.y)}
+                    title="Zoom in (+)"
+                    className="p-1.5 text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-30"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => rotatePage(previewPage.id)}
+                  title="Rotate 90° clockwise"
+                  className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:text-indigo-600"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deletePage(previewPage.id)}
+                  title="Delete this page"
+                  className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewIdx(null)}
+                  className="p-1.5 rounded-lg text-gray-500 hover:text-red-500 hover:bg-gray-200/60 dark:hover:bg-slate-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={previewViewportRef}
+              onPointerDown={handlePreviewPointerDown}
+              onPointerMove={handlePreviewPointerMove}
+              onPointerUp={handlePreviewPointerUp}
+              onPointerCancel={handlePreviewPointerUp}
+              onDoubleClick={(e) => {
+                if (previewTransformRef.current.scale > 1.05) {
+                  applyPreviewTransform(1, 0, 0);
+                } else {
+                  zoomPreviewAtPoint(2.5, e.clientX, e.clientY);
+                }
+              }}
+              onTouchStart={handlePreviewTouchStart}
+              onTouchMove={handlePreviewTouchMove}
+              onTouchEnd={handlePreviewTouchEnd}
+              className={`relative flex-1 overflow-hidden bg-slate-100 dark:bg-slate-950 p-4 flex items-center justify-center min-h-[340px] sm:min-h-[480px] select-none touch-none ${
+                previewZoom > 1
+                  ? isPreviewPanning
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : 'cursor-zoom-in'
+              }`}
+            >
+              {previewLoading ? (
+                <div className="flex items-center gap-2 text-sm font-bold text-gray-500">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+                  Rendering sharp page preview...
+                </div>
+              ) : previewSrc ? (
+                <img
+                  src={previewSrc}
+                  alt={`Page ${previewIdx + 1}`}
+                  draggable={false}
+                  className="rounded shadow-lg bg-white max-h-[74vh] max-w-full object-contain pointer-events-none will-change-transform"
+                  style={{
+                    transform: `translate3d(${previewPan.x}px, ${previewPan.y}px, 0) scale(${previewZoom}) rotate(${previewPage.rotation}deg)`,
+                    transformOrigin: 'center center',
+                    transition: isPreviewPanning ? 'none' : 'transform 60ms ease-out',
+                  }}
+                />
+              ) : null}
+
+              {previewSrc && !previewLoading && (
+                <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/65 backdrop-blur-sm text-[11px] font-medium text-white/90 whitespace-nowrap shadow-sm">
+                  Scroll to zoom at cursor · Drag to pan · ←/→ switch pages
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

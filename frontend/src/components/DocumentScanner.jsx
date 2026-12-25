@@ -275,6 +275,8 @@ export default function DocumentScanner() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(100);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanningCanvas, setIsPanningCanvas] = useState(false);
   const [paperSize, setPaperSize] = useState('a4');
   const [exportName, setExportName] = useState('');
 
@@ -282,6 +284,9 @@ export default function DocumentScanner() {
   const [activeTab, setActiveTab] = useState('crop');
 
   const containerRef = useRef(null);
+  const canvasViewportRef = useRef(null);
+  const viewTransformRef = useRef({ zoom: 100, x: 0, y: 0 });
+  const canvasPanDragRef = useRef(null);
   const stageRef = useRef(null);
   const cameraInputRef = useRef(null);
   const assetsRef = useRef(assets);
@@ -292,7 +297,16 @@ export default function DocumentScanner() {
   const defaultCorners = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }];
   const [corners, setCorners] = useState(defaultCorners);
   const [draggingPoint, setDraggingPoint] = useState(null);
-  const [magnifier, setMagnifier] = useState({ show: false, x: 0, y: 0, bgX: 0, bgY: 0 });
+  const [magnifier, setMagnifier] = useState({
+    show: false,
+    x: 0,
+    y: 0,
+    bgW: 0,
+    bgH: 0,
+    bgPosX: 0,
+    bgPosY: 0,
+    label: ''
+  });
 
   const defaultAdjustments = { brightness: 100, contrast: 100, saturation: 100, grayscale: 0, sharpness: 0, shadowRemoval: 0, paperClean: 0, inkDarkness: 65, pureBlack: false };
   const [splitPos, setSplitPos] = useState(50);
@@ -325,6 +339,40 @@ export default function DocumentScanner() {
       });
     };
   }, [API_BASE]);
+
+  const applyCanvasTransform = useCallback((nextZoom, nextX = 0, nextY = 0) => {
+    const clampedZoom = Math.max(50, Math.min(400, Math.round(nextZoom)));
+    const finalX = clampedZoom <= 100 ? 0 : nextX;
+    const finalY = clampedZoom <= 100 ? 0 : nextY;
+    viewTransformRef.current = { zoom: clampedZoom, x: finalX, y: finalY };
+    setZoom(clampedZoom);
+    setPan({ x: finalX, y: finalY });
+  }, []);
+
+  // Cursor-anchored mouse-wheel zoom on center canvas viewport
+  useEffect(() => {
+    const vp = canvasViewportRef.current;
+    if (!vp) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const { zoom: oldZoom, x: oldX, y: oldY } = viewTransformRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = Math.max(50, Math.min(400, Math.round(oldZoom * factor)));
+      if (nextZoom <= 100) {
+        applyCanvasTransform(nextZoom, 0, 0);
+        return;
+      }
+      const rect = vp.getBoundingClientRect();
+      const px = e.clientX - rect.left - rect.width / 2;
+      const py = e.clientY - rect.top - rect.height / 2;
+      const ratio = nextZoom / oldZoom;
+      const newX = px - (px - oldX) * ratio;
+      const newY = py - (py - oldY) * ratio;
+      applyCanvasTransform(nextZoom, newX, newY);
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [assets.length, globalMode, applyCanvasTransform]);
 
   useEffect(() => {
     if (activeAssetId) {
@@ -547,20 +595,85 @@ export default function DocumentScanner() {
     }
   };
 
+  const CORNER_LABELS = ['TL', 'TR', 'BR', 'BL'];
+
+  const updateMagnifierAt = (index, clientX, clientY) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100));
+    const newCorners = [...corners];
+    newCorners[index] = { x: xPct, y: yPct };
+    setCorners(newCorners);
+
+    // True 3.5x pixel-accurate loupe, flipping below finger if near top edge
+    const loupeSize = 128;
+    const half = loupeSize / 2;
+    const magScale = 3.5;
+    const localX = (xPct / 100) * rect.width;
+    const localY = (yPct / 100) * rect.height;
+    const bgW = rect.width * magScale;
+    const bgH = rect.height * magScale;
+    const bgPosX = -(localX * magScale - half);
+    const bgPosY = -(localY * magScale - half);
+
+    const clampedX = Math.max(half + 12, Math.min(window.innerWidth - half - 12, clientX));
+    const preferTopY = clientY - 105;
+    const finalY = preferTopY < half + 12 ? Math.min(window.innerHeight - half - 12, clientY + 105) : preferTopY;
+
+    setMagnifier({
+      show: true,
+      x: clampedX,
+      y: finalY,
+      bgW,
+      bgH,
+      bgPosX,
+      bgPosY,
+      label: CORNER_LABELS[index] || ''
+    });
+  };
+
   const handlePointerDown = (index) => (e) => {
     e.preventDefault();
+    e.stopPropagation();
     setDraggingPoint(index);
+    updateMagnifierAt(index, e.clientX, e.clientY);
   };
 
   const handlePointerMove = (e) => {
     if (draggingPoint === null || !containerRef.current || !activeAsset) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-    const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-    const newCorners = [...corners];
-    newCorners[draggingPoint] = { x, y };
-    setCorners(newCorners);
-    setMagnifier({ show: true, x: e.clientX, y: e.clientY - 80, bgX: x, bgY: y });
+    updateMagnifierAt(draggingPoint, e.clientX, e.clientY);
+  };
+
+  const handleCanvasPanStart = (e) => {
+    if (draggingPoint !== null || isDraggingSplitter) return;
+    if (viewTransformRef.current.zoom <= 100) return;
+    if (e.target.closest('button') || e.target.closest('circle')) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsPanningCanvas(true);
+    canvasPanDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: viewTransformRef.current.x,
+      originY: viewTransformRef.current.y
+    };
+  };
+
+  const handleCanvasPanMove = (e) => {
+    const drag = canvasPanDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    applyCanvasTransform(viewTransformRef.current.zoom, drag.originX + dx, drag.originY + dy);
+  };
+
+  const handleCanvasPanEnd = (e) => {
+    if (canvasPanDragRef.current && canvasPanDragRef.current.pointerId === e.pointerId) {
+      canvasPanDragRef.current = null;
+      setIsPanningCanvas(false);
+    }
   };
 
   const handlePointerUp = () => {
@@ -873,19 +986,26 @@ export default function DocumentScanner() {
         </div>
       )}
 
-      {magnifier.show && activeAsset && activeTab === 'crop' && !activeAsset.croppedUrl && globalMode === 'scanner' && (
+      {magnifier.show && activeAsset && activeTab === 'crop' && globalMode === 'scanner' && (
         <div
-          className="fixed z-50 w-28 h-28 rounded-full border-4 border-blue-500 shadow-[0_0_20px_rgba(0,0,0,0.5)] pointer-events-none bg-white overflow-hidden flex items-center justify-center"
+          className="fixed z-50 w-32 h-32 rounded-full border-4 border-blue-500 shadow-2xl pointer-events-none bg-white overflow-hidden flex items-center justify-center ring-2 ring-white/80"
           style={{
-            left: magnifier.x - 56,
-            top: magnifier.y - 56,
+            left: magnifier.x - 64,
+            top: magnifier.y - 64,
             backgroundImage: `url(${activeAsset.previewUrl})`,
-            backgroundSize: `${10000 / zoom}%`,
-            backgroundPosition: `${magnifier.bgX}% ${magnifier.bgY}%`
+            backgroundRepeat: 'no-repeat',
+            backgroundSize: `${magnifier.bgW}px ${magnifier.bgH}px`,
+            backgroundPosition: `${magnifier.bgPosX}px ${magnifier.bgPosY}px`
           }}
         >
-          <div className="absolute w-full h-px bg-blue-500/80 shadow-sm"></div>
-          <div className="absolute h-full w-px bg-blue-500/80 shadow-sm"></div>
+          <div className="absolute w-full h-px bg-blue-500/80"></div>
+          <div className="absolute h-full w-px bg-blue-500/80"></div>
+          <div className="w-2.5 h-2.5 rounded-full border-2 border-blue-600 bg-white/70 z-10"></div>
+          {magnifier.label && (
+            <span className="absolute bottom-1.5 px-1.5 py-0.5 rounded bg-blue-600/90 text-[9px] font-black text-white tracking-wider">
+              {magnifier.label} · 3.5×
+            </span>
+          )}
         </div>
       )}
 
@@ -960,20 +1080,41 @@ export default function DocumentScanner() {
         {/* CENTER PANEL: Canvas */}
         <div className="flex-1 relative flex flex-col bg-gray-200 dark:bg-slate-950 min-h-[55vh] lg:min-h-0 overflow-hidden">
           <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-sm border border-gray-200/50 dark:border-slate-700 z-20">
-            <button onClick={() => setZoom((z) => Math.max(25, z - 10))} className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><ZoomOut className="w-4 h-4" /></button>
-            <span className="text-xs font-black text-gray-700 dark:text-slate-200 w-10 text-center">{zoom}%</span>
-            <button onClick={() => setZoom((z) => Math.min(250, z + 10))} className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><ZoomIn className="w-4 h-4" /></button>
+            <button onClick={() => applyCanvasTransform(viewTransformRef.current.zoom - 25, viewTransformRef.current.x, viewTransformRef.current.y)} title="Zoom out" className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><ZoomOut className="w-4 h-4" /></button>
+            <button onClick={() => applyCanvasTransform(100, 0, 0)} title="Reset zoom & pan" className="text-xs font-black text-gray-700 dark:text-slate-200 w-11 text-center tabular-nums hover:text-blue-600">{zoom}%</button>
+            <button onClick={() => applyCanvasTransform(viewTransformRef.current.zoom + 25, viewTransformRef.current.x, viewTransformRef.current.y)} title="Zoom in" className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><ZoomIn className="w-4 h-4" /></button>
             <div className="w-px h-4 bg-gray-300 dark:bg-slate-700 mx-1" />
-            <button onClick={() => setZoom(100)} className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><Maximize className="w-4 h-4" /></button>
+            <button onClick={() => applyCanvasTransform(100, 0, 0)} title="Reset view" className="p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 rounded-lg"><Maximize className="w-4 h-4" /></button>
           </div>
 
-          <div className="flex-1 overflow-auto flex items-center justify-center p-6 pt-16">
+          <div
+            ref={canvasViewportRef}
+            onPointerDown={handleCanvasPanStart}
+            onPointerMove={handleCanvasPanMove}
+            onPointerUp={handleCanvasPanEnd}
+            onPointerCancel={handleCanvasPanEnd}
+            onDoubleClick={(e) => {
+              if (e.target.closest('button') || e.target.closest('circle')) return;
+              applyCanvasTransform(100, 0, 0);
+            }}
+            className={`flex-1 overflow-hidden flex items-center justify-center p-6 pt-16 select-none ${
+              zoom > 100 ? (isPanningCanvas ? 'cursor-grabbing' : 'cursor-grab') : ''
+            }`}
+          >
             {globalMode === 'scanner' && activeAsset && (
-              <div className="relative shadow-2xl transition-transform duration-200 ease-out flex-shrink-0" style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'center center' }}>
+              <div
+                className="relative shadow-2xl flex-shrink-0 will-change-transform"
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom / 100})`,
+                  transformOrigin: 'center center',
+                  transition: isPanningCanvas ? 'none' : 'transform 80ms ease-out'
+                }}
+              >
                 {activeAsset.croppedUrl && activeTab === 'filters' ? (
                   <div
                     className="relative bg-white group touch-none select-none cursor-ew-resize"
                     onPointerDown={(e) => {
+                      e.stopPropagation();
                       e.currentTarget.setPointerCapture(e.pointerId);
                       setIsDraggingSplitter(true);
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -994,6 +1135,12 @@ export default function DocumentScanner() {
                       style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
                       alt="Processed"
                     />
+                    <span className="pointer-events-none absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-blue-600/85 text-[10px] font-bold text-white shadow-sm">
+                      Enhanced
+                    </span>
+                    <span className="pointer-events-none absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold text-white shadow-sm">
+                      Original
+                    </span>
                     <div className="absolute top-0 bottom-0 w-1 bg-white shadow-[0_0_10px_rgba(0,0,0,0.5)] pointer-events-none" style={{ left: `${splitPos}%` }}>
                       <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full shadow-lg flex items-center justify-center border-2 border-white transition-colors ${isDraggingSplitter ? 'bg-blue-700' : 'bg-blue-600'}`}>
                         <SlidersHorizontal className="w-4 h-4 text-white" />
@@ -1026,7 +1173,7 @@ export default function DocumentScanner() {
             {globalMode === 'a4_builder' && (
               <div
                 className="bg-white shadow-[0_0_40px_rgba(0,0,0,0.1)] transition-transform duration-200 ease-out flex-shrink-0 border border-gray-200"
-                style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center', width: `${stageW}px`, height: `${stageH}px` }}
+                style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom / 100})`, transformOrigin: 'center center', width: `${stageW}px`, height: `${stageH}px`, transition: isPanningCanvas ? 'none' : 'transform 80ms ease-out' }}
               >
                 <Stage
                   ref={stageRef}
