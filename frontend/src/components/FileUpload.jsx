@@ -129,6 +129,7 @@ export function FileUpload() {
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
+  const [whitenBg, setWhitenBg] = useState(true);
   const [showFineTune, setShowFineTune] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
@@ -783,6 +784,7 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('whiten_bg', invertColors && whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -849,6 +851,7 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
+    formData.append('whiten_bg', invertColors && whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -1157,6 +1160,44 @@ export function FileUpload() {
         </div>
       </div>
 
+      {/* Pure White Background Toggle (removes dark-gray tint on inverted slides) */}
+      <div
+        onClick={() => !isGlobalProcessing && invertColors && setWhitenBg(!whitenBg)}
+        className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all ${
+          !invertColors
+            ? 'opacity-45 pointer-events-none border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50'
+            : whitenBg
+              ? 'cursor-pointer border-emerald-400/70 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
+              : 'cursor-pointer border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30 hover:border-blue-400'
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-bold text-gray-800 dark:text-white">Pure White Background</span>
+            {invertColors && whitenBg && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white">ON</span>
+            )}
+          </div>
+          <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+            Clears gray/navy tint from dark slides for cleaner, ink-free prints
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={isGlobalProcessing || !invertColors}
+          aria-pressed={invertColors && whitenBg}
+          className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
+            invertColors && whitenBg ? 'bg-emerald-600' : 'bg-gray-300 dark:bg-gray-700'
+          }`}
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+              invertColors && whitenBg ? 'translate-x-4' : 'translate-x-1'
+            }`}
+          />
+        </button>
+      </div>
+
       {/* Collapsible Fine-Tune Layout & Watermark Drawer */}
       <div className="border-t border-gray-100 dark:border-gray-800 pt-3">
         <button
@@ -1414,7 +1455,7 @@ export function FileUpload() {
                       src={realSlide.thumbnail}
                       alt={`Slide ${realSlide.displayNum}`}
                       className="w-full h-full object-contain pointer-events-none"
-                      style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                      style={{ filter: invertColors ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
                     />
                   ) : (
                     <span className="text-[8px] font-black text-blue-600/70">{idx + 1}</span>
@@ -1467,7 +1508,7 @@ export function FileUpload() {
                   {nUp}-Up {selectedPaper.label}
                 </span>
                 <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
-                  {invertColors ? 'Dark ➔ Light ON' : 'Original Colors'}
+                  {invertColors ? (whitenBg ? 'Dark ➔ Pure White' : 'Dark ➔ Light ON') : 'Original Colors'}
                 </span>
                 {gutterMargin !== 'none' && (
                   <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
@@ -1950,7 +1991,7 @@ export function FileUpload() {
                             src={realSlide.thumbnail}
                             alt={`Slide ${realSlide.displayNum}`}
                             className="w-full h-full object-contain pointer-events-none"
-                            style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                            style={{ filter: invertColors ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
                           />
                         ) : (
                           <span className="text-sm font-black text-blue-500/60">Slide {idx + 1}</span>
@@ -2092,7 +2133,7 @@ export function FileUpload() {
                         src={page.thumbnail}
                         alt={`Page ${page.displayNum}`}
                         className="max-h-full max-w-full object-contain pointer-events-none"
-                        style={{ filter: modalInvertPreview ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                        style={{ filter: modalInvertPreview ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
                       />
                     </div>
                     <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
@@ -2241,7 +2282,7 @@ export function FileUpload() {
               style={{
                 transform: `translate(${inspectPan.x}px, ${inspectPan.y}px) scale(${inspectZoom})`,
                 transformOrigin: 'center center',
-                filter: modalInvertPreview ? 'invert(1) hue-rotate(180deg)' : 'none'
+                filter: modalInvertPreview ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none'
               }}
             />
 
