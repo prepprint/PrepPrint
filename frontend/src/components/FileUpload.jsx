@@ -4,7 +4,7 @@ import {
   UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers,
   ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check,
   ZoomIn, ZoomOut, RotateCcw, ChevronLeft, ChevronRight, GripVertical,
-  Sparkles, Maximize2, Sun, Moon
+  Sparkles, Maximize2, Sun, Moon, SlidersHorizontal, Plus, StopCircle, Gamepad2
 } from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
@@ -124,10 +124,12 @@ function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pag
 export function FileUpload() {
   const [files, setFiles] = useState([]);
   const [isGlobalProcessing, setIsGlobalProcessing] = useState(false);
+  const [isGameMinimized, setIsGameMinimized] = useState(false);
   const [watermark, setWatermark] = useState('Optimized by PrepPrint.in');
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
+  const [showFineTune, setShowFineTune] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
@@ -154,6 +156,10 @@ export function FileUpload() {
   const [activeModalFile, setActiveModalFile] = useState(null);
   const [modalInvertPreview, setModalInvertPreview] = useState(true);
   const [lastClickedPageIdx, setLastClickedPageIdx] = useState(null);
+
+  // AbortController for instant zero-overhead cancellation
+  const abortControllerRef = useRef(null);
+  const isCancelledRef = useRef(false);
 
   // Expanded Sheet Preview Lightbox
   const [showSheetLightbox, setShowSheetLightbox] = useState(false);
@@ -206,7 +212,16 @@ export function FileUpload() {
     document.body.appendChild(script);
   }, [API_BASE]);
 
-  // Reset modal helpers when opening/closing modal
+  // Lock background page scroll while Exam Rage overlay is visible on phone/PC
+  useEffect(() => {
+    if (!isGlobalProcessing || isGameMinimized) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isGlobalProcessing, isGameMinimized]);
+
   const openSliceModal = (fileItem) => {
     setActiveModalFile(fileItem);
     setModalInvertPreview(invertColors);
@@ -397,8 +412,9 @@ export function FileUpload() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeModalFile, inspectPageIdx, showSheetLightbox, pageMaps]);
 
+  // Exam Rage Canvas Mini-Game (pauses cleanly when minimized, touch-locked on mobile)
   useEffect(() => {
-    if (!isGlobalProcessing || !canvasRef.current) return;
+    if (!isGlobalProcessing || isGameMinimized || !canvasRef.current) return;
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     let animationFrameId;
@@ -478,13 +494,21 @@ export function FileUpload() {
     };
 
     const handleMouseMove = (e) => {
-      const point = e.touches ? e.touches[0] : e;
-      if (e.buttons === 1 || e.type === 'touchmove') checkSliceInteraction(point.clientX, point.clientY);
+      if (e.buttons === 1 || e.type === 'mousedown') {
+        checkSliceInteraction(e.clientX, e.clientY);
+      }
+    };
+
+    const handleTouch = (e) => {
+      if (e.cancelable) e.preventDefault();
+      const point = e.touches && e.touches[0];
+      if (point) checkSliceInteraction(point.clientX, point.clientY);
     };
 
     canvas.addEventListener('mousemove', handleMouseMove);
     canvas.addEventListener('mousedown', handleMouseMove);
-    canvas.addEventListener('touchmove', handleMouseMove, { passive: true });
+    canvas.addEventListener('touchstart', handleTouch, { passive: false });
+    canvas.addEventListener('touchmove', handleTouch, { passive: false });
 
     const gameLoop = () => {
       ctx.fillStyle = '#0f172a';
@@ -509,9 +533,10 @@ export function FileUpload() {
       cancelAnimationFrame(animationFrameId);
       canvas.removeEventListener('mousemove', handleMouseMove);
       canvas.removeEventListener('mousedown', handleMouseMove);
-      canvas.removeEventListener('touchmove', handleMouseMove);
+      canvas.removeEventListener('touchstart', handleTouch);
+      canvas.removeEventListener('touchmove', handleTouch);
     };
-  }, [isGlobalProcessing]);
+  }, [isGlobalProcessing, isGameMinimized]);
 
   const generateThumbnails = async (fileObj, id) => {
     if (!window.pdfjsLib) return;
@@ -556,7 +581,7 @@ export function FileUpload() {
     setFiles(prev => [...prev, ...newFiles].slice(0, 25));
   }, [pdfJsLoaded]);
 
-  const { getRootProps, getInputProps } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
   });
 
@@ -597,7 +622,6 @@ export function FileUpload() {
     setFiles(prev => prev.map(f => {
       if (f.id !== fileId) return f;
       const origBase = stripPdfExt(f.file.name);
-      // Empty input resets back to default PrepPrint_ naming
       const nextCustom = !cleaned || cleaned === `PrepPrint_${origBase}` ? '' : cleaned;
       return { ...f, customName: nextCustom };
     }));
@@ -722,7 +746,22 @@ export function FileUpload() {
     });
   };
 
-  const processSingleFile = async (fileId, currentFile, customName) => {
+  const handleCancelProcessing = () => {
+    isCancelledRef.current = true;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsGlobalProcessing(false);
+    setIsGameMinimized(false);
+    setFiles(prev => prev.map(f => (
+      f.status === 'processing'
+        ? { ...f, status: 'idle', progress: 0, statusText: 'Cancelled — ready to adjust settings' }
+        : f
+    )));
+  };
+
+  const processSingleFile = async (fileId, currentFile, customName, signal) => {
     const updateFile = (updates) => setFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...updates } : f));
 
     const filePages = pageMaps[fileId];
@@ -754,7 +793,7 @@ export function FileUpload() {
     }, 600);
 
     try {
-      const response = await fetch(`${API_BASE}/api/v1/process-pdf`, { method: 'POST', body: formData });
+      const response = await fetch(`${API_BASE}/api/v1/process-pdf`, { method: 'POST', body: formData, signal });
       clearInterval(progressInterval);
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -767,6 +806,8 @@ export function FileUpload() {
         : `PrepPrint_${stripPdfExt(currentFile.name)}.pdf`;
 
       const blob = await response.blob();
+      if (isCancelledRef.current) return;
+
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -779,11 +820,15 @@ export function FileUpload() {
       updateFile({ status: 'success', progress: 100, statusText: 'Complete!' });
     } catch (err) {
       clearInterval(progressInterval);
-      updateFile({ status: 'error', progress: 0, statusText: err.message || 'Failed. Please retry.' });
+      if (err.name === 'AbortError' || isCancelledRef.current) {
+        updateFile({ status: 'idle', progress: 0, statusText: 'Cancelled — ready to adjust settings' });
+      } else {
+        updateFile({ status: 'error', progress: 0, statusText: err.message || 'Failed. Please retry.' });
+      }
     }
   };
 
-  const processMergedFiles = async () => {
+  const processMergedFiles = async (signal) => {
     const hasAnyPage = files.some(f => {
       const fp = pageMaps[f.id];
       return !fp || fp.length === 0 || fp.some(p => p.keep);
@@ -819,7 +864,7 @@ export function FileUpload() {
     }, 800);
 
     try {
-      const response = await fetch(`${API_BASE}/api/v1/merge-pdfs`, { method: 'POST', body: formData });
+      const response = await fetch(`${API_BASE}/api/v1/merge-pdfs`, { method: 'POST', body: formData, signal });
       clearInterval(progressInterval);
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
@@ -830,6 +875,8 @@ export function FileUpload() {
       const mergedDownloadName = cleanedMerged ? `${cleanedMerged}.pdf` : 'PrepPrint_Merged.pdf';
 
       const blob = await response.blob();
+      if (isCancelledRef.current) return;
+
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -842,25 +889,39 @@ export function FileUpload() {
       setFiles(prev => prev.map(f => ({ ...f, status: 'success', progress: 100, statusText: 'Merged!' })));
     } catch (err) {
       clearInterval(progressInterval);
-      setFiles(prev => prev.map(f => ({ ...f, status: 'error', progress: 0, statusText: err.message || 'Merge failed.' })));
+      if (err.name === 'AbortError' || isCancelledRef.current) {
+        setFiles(prev => prev.map(f => ({ ...f, status: 'idle', progress: 0, statusText: 'Cancelled — ready to adjust settings' })));
+      } else {
+        setFiles(prev => prev.map(f => ({ ...f, status: 'error', progress: 0, statusText: err.message || 'Merge failed.' })));
+      }
     }
   };
 
   const handleProcessAll = async () => {
     if (editingFileId) cancelRename();
+    isCancelledRef.current = false;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setGameScore(0);
+    setIsGameMinimized(false);
     setIsGlobalProcessing(true);
+
     if (isMerging && files.length > 1) {
-      await processMergedFiles();
+      await processMergedFiles(controller.signal);
     } else {
       const shouldReprocessAll = files.every(f => f.status === 'success');
       for (let i = 0; i < files.length; i++) {
+        if (isCancelledRef.current) break;
         if (shouldReprocessAll || files[i].status === 'idle' || files[i].status === 'error') {
-          await processSingleFile(files[i].id, files[i].file, files[i].customName);
+          await processSingleFile(files[i].id, files[i].file, files[i].customName, controller.signal);
         }
       }
     }
+
+    abortControllerRef.current = null;
     setIsGlobalProcessing(false);
+    setIsGameMinimized(false);
   };
 
   const hasFiles = files.length > 0;
@@ -876,13 +937,12 @@ export function FileUpload() {
   const [previewRows, previewCols] = resolveGridDimensions(
     nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, activeAspect.w, activeAspect.h
   );
-  const previewScale = 124 / Math.max(sheetW, sheetH);
+  const previewScale = 116 / Math.max(sheetW, sheetH);
   const previewWidthPx = Math.round(sheetW * previewScale);
   const previewHeightPx = Math.round(sheetH * previewScale);
   const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
   const previewGapPx = Math.round(slideGap / 3);
 
-  // Larger sheet dimensions for the Expanded Sheet Preview Lightbox
   const largeScale = 520 / Math.max(sheetW, sheetH);
   const largeWidthPx = Math.round(sheetW * largeScale);
   const largeHeightPx = Math.round(sheetH * largeScale);
@@ -890,7 +950,6 @@ export function FileUpload() {
   const largeGapPx = Math.round(slideGap * largeScale);
   const largeGutterPx = Math.round(36 * largeScale);
 
-  // Collect real kept slide thumbnails for the first printed sheet preview
   const previewSlides = useMemo(() => {
     const collected = [];
     const sourceFiles = isMerging ? files : files.slice(0, 1);
@@ -998,548 +1057,757 @@ export function FileUpload() {
     sheetDragRef.current.active = false;
   };
 
-  return (
-    <div className="w-full max-w-5xl mx-auto mt-8 px-4">
-      {/* 1-Tap Student Print Presets */}
-      <div className="mb-4 flex items-center gap-2 overflow-x-auto pb-1">
-        <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1 flex-shrink-0">
-          <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-          Quick Presets:
-        </span>
-        {PRINT_PRESETS.map(preset => {
-          const isActive = activePresetId === preset.id;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              title={preset.hint}
-              disabled={isGlobalProcessing}
-              onClick={() => applyPrintPreset(preset)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap transition-all disabled:opacity-50 ${
-                isActive
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400'
-              }`}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
+  // Reusable Print Settings Panel (used cleanly in both Empty & Active Studio modes)
+  const renderSettingsPanel = (isCompactHero = false) => (
+    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 shadow-sm space-y-4">
+      {/* Quick Presets */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-blue-500" />
+            Quick Print Presets
+          </span>
+          {activePresetId && (
+            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Preset Active</span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {PRINT_PRESETS.map(preset => {
+            const isActive = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.hint}
+                disabled={isGlobalProcessing}
+                onClick={() => applyPrintPreset(preset)}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap transition-all disabled:opacity-50 ${
+                  isActive
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                    : 'bg-gray-50 dark:bg-gray-800/70 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Row 1: Core Print Controls */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+      {/* Core 4 Controls: 2x2 on mobile & sidebar, 4-col in empty hero on PC */}
+      <div className={`grid grid-cols-2 ${isCompactHero ? 'lg:grid-cols-4' : ''} gap-3`}>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Watermark Text</label>
-          <input
-            type="text" value={watermark} onChange={(e) => setWatermark(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Paper Size</label>
-          <select
-            value={paperSize} onChange={(e) => setPaperSize(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
-          >
-            {Object.entries(PAPER_SIZES).map(([key, info]) => (
-              <option key={key} value={key}>{info.desc}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Slides per Page</label>
+          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">Slides per Page</label>
           <select
             value={nUp} onChange={(e) => setNUp(parseInt(e.target.value))} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all"
+            className="w-full px-2.5 py-2 text-xs sm:text-sm font-medium border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
           >
-            <option value="1">1 Slide per page</option>
-            <option value="2">2 Slides per page</option>
-            <option value="3">3 Slides (Notes Setup)</option>
-            <option value="4">4 Slides per page</option>
-            <option value="6">6 Slides per page</option>
-            <option value="8">8 Slides per page</option>
-            <option value="9">9 Slides per page</option>
-            <option value="12">12 Slides per page</option>
-            <option value="16">16 Slides per page</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Page Orientation</label>
-          <select
-            value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer transition-all disabled:opacity-50"
-          >
-            <option value="portrait">Portrait (Vertical)</option>
-            <option value="landscape">Landscape (Wide)</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
-          <div
-            onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
-            className={`w-full flex items-center justify-between px-3 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
-          >
-            <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
-            <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
-              {invertColors && <div className="w-2 h-2 rounded-full bg-blue-600" />}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Row 2: Customizable Margins, Slide Gap, Spiral Binding & Outline Color */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Spiral Binding Margin</label>
-          <select
-            value={gutterMargin} onChange={(e) => setGutterMargin(e.target.value)} disabled={isGlobalProcessing}
-            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer text-sm"
-          >
-            <option value="none">None (Full Width)</option>
-            <option value="left">Left Spiral Margin</option>
-            <option value="alternating">Alternating (Double-Sided)</option>
+            <option value="1">1 Slide / page</option>
+            <option value="2">2 Slides / page</option>
+            <option value="3">3 Slides (Notes)</option>
+            <option value="4">4 Slides / page</option>
+            <option value="6">6 Slides / page</option>
+            <option value="8">8 Slides / page</option>
+            <option value="9">9 Slides / page</option>
+            <option value="12">12 Slides / page</option>
+            <option value="16">16 Slides / page</option>
           </select>
         </div>
 
-        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900">
-          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-            <span>Page Margins</span>
-            <span className="text-blue-600 dark:text-blue-400 font-bold">{pageMargin} pt</span>
-          </div>
-          <input
-            type="range" min="0" max="40" step="2" value={pageMargin}
-            disabled={isGlobalProcessing}
-            onChange={(e) => setPageMargin(Number(e.target.value))}
-            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
-          />
-          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
-            <span>0 pt (Edge)</span>
-            <span>40 pt (Wide)</span>
-          </div>
-        </div>
-
-        <div className={`p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 ${nUp === 1 ? 'opacity-50' : ''}`}>
-          <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
-            <span>Gap Between Slides</span>
-            <span className="text-blue-600 dark:text-blue-400 font-bold">{slideGap} pt</span>
-          </div>
-          <input
-            type="range" min="0" max="30" step="2" value={slideGap}
-            disabled={isGlobalProcessing || nUp === 1}
-            onChange={(e) => setSlideGap(Number(e.target.value))}
-            className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
-          />
-          <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
-            <span>0 pt (Touch)</span>
-            <span>30 pt (Spaced)</span>
-          </div>
-        </div>
-
-        <div className="p-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">Slide Outline</span>
-            <button
-              type="button"
-              disabled={isGlobalProcessing}
-              onClick={() => setShowOutline(!showOutline)}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
-            >
-              {showOutline ? 'ON' : 'OFF'}
-            </button>
-          </div>
-          <div className={`flex items-center justify-between gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
-            <div className="flex items-center gap-1.5">
-              {OUTLINE_PRESETS.map(preset => (
-                <button
-                  key={preset.value}
-                  type="button"
-                  title={preset.label}
-                  disabled={isGlobalProcessing}
-                  onClick={() => setOutlineColor(preset.value)}
-                  className={`w-5 h-5 rounded-full border-2 border-gray-400 dark:border-gray-500 transition-transform ${outlineColor.toLowerCase() === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
-                  style={{ backgroundColor: preset.value }}
-                />
-              ))}
-            </div>
-            <label className="flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:border-blue-500">
-              <span className="w-3 h-3 rounded-full border border-gray-400 inline-block" style={{ backgroundColor: outlineColor }} />
-              <span>Custom</span>
-              <input
-                type="color"
-                value={outlineColor}
-                disabled={isGlobalProcessing}
-                onChange={(e) => setOutlineColor(e.target.value)}
-                className="sr-only"
-              />
-            </label>
-          </div>
-        </div>
-      </div>
-
-      {/* Live Print Sheet Preview */}
-      <div className="mb-6 p-4 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-gray-200 dark:border-slate-800">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="min-w-0 text-center sm:text-left">
-            <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
-              <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
-              </h4>
-              {invertColors && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
-                  Ink Saver ON
-                </span>
-              )}
-              {previewSlides.length > 0 && (
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">
-                  Real Slide Preview
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-gray-400 mt-1">
-              <span className="font-bold text-gray-600 dark:text-slate-300">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-500">{nUp}-Up</span>
-              {hasGridFlip && ` (${previewCols}×${previewRows}${gridLayout === 'auto' ? ' Auto-Fit' : ''})`}
-              {` · ${pageMargin}pt margin`}
-              {nUp > 1 && ` · ${slideGap}pt gap`}
-              {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
-              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
-            </p>
-            {totalKeptPages > 0 && (
-              <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                {totalKeptPages} page{totalKeptPages === 1 ? '' : 's'} ➔ {estimatedSheets} print sheet{estimatedSheets === 1 ? '' : 's'}
-                {totalKeptPages > estimatedSheets && ` (saves ${totalKeptPages - estimatedSheets} sheets · ${paperSavedPct}% less paper)`}
-              </p>
-            )}
-            <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
-              {hasGridFlip && (
-                <>
-                  <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
-                  <button
-                    type="button"
-                    disabled={isGlobalProcessing}
-                    onClick={() => setGridLayout('auto')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                      gridLayout === 'auto'
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                    }`}
-                  >
-                    Auto (Best Fit)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGlobalProcessing}
-                    onClick={() => setGridLayout('vertical')}
-                    title={`${baseCols} across × ${baseRows} down`}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                      gridLayout === 'vertical'
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                    }`}
-                  >
-                    {baseCols} × {baseRows}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGlobalProcessing}
-                    onClick={() => setGridLayout('horizontal')}
-                    title={`${baseRows} across × ${baseCols} down`}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                      gridLayout === 'horizontal'
-                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                    }`}
-                  >
-                    {baseRows} × {baseCols}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                disabled={isGlobalProcessing}
-                onClick={() => {
-                  setSheetZoom(1);
-                  setSheetPan({ x: 0, y: 0 });
-                  setShowSheetLightbox(true);
-                }}
-                className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-all flex items-center gap-1 disabled:opacity-50"
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>Inspect Sheet</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Clickable Sheet Miniature */}
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">Color Mode</label>
           <button
             type="button"
             disabled={isGlobalProcessing}
-            onClick={() => {
-              setSheetZoom(1);
-              setSheetPan({ x: 0, y: 0 });
-              setShowSheetLightbox(true);
-            }}
-            title="Click to inspect full print sheet"
-            className="group flex-shrink-0 bg-white border border-gray-300 dark:border-slate-600 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden hover:ring-2 hover:ring-blue-500 cursor-zoom-in"
-            style={{
-              width: `${previewWidthPx}px`,
-              height: `${previewHeightPx}px`,
-              paddingTop: `${previewMarginPx}px`,
-              paddingBottom: `${previewMarginPx}px`,
-              paddingRight: `${previewMarginPx}px`,
-              paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? `${previewMarginPx + 8}px` : `${previewMarginPx}px`
-            }}
+            onClick={() => setInvertColors(!invertColors)}
+            className={`w-full flex items-center justify-between px-2.5 py-2 border rounded-lg cursor-pointer transition-all disabled:opacity-50 ${
+              invertColors
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300'
+            }`}
           >
-            {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
-              <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 flex flex-col justify-around py-1">
-                {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 mx-auto" />)}
-              </div>
-            )}
-            <div
-              className="w-full h-full grid transition-all duration-200"
-              style={{
-                gap: nUp === 1 ? '0px' : `${previewGapPx}px`,
-                gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
-                gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
-              }}
-            >
-              {[...Array(nUp)].map((_, idx) => {
-                const realSlide = previewSlides[idx];
-                return (
-                  <div
-                    key={idx}
-                    className={`rounded-[2px] flex items-center justify-center relative overflow-hidden ${realSlide ? 'bg-white' : 'bg-blue-500/15'}`}
-                    style={{
-                      border: showOutline ? `1px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
-                    }}
-                  >
-                    {realSlide ? (
-                      <img
-                        src={realSlide.thumbnail}
-                        alt={`Slide ${realSlide.displayNum}`}
-                        className="w-full h-full object-contain pointer-events-none"
-                        style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
-                      />
-                    ) : (
-                      <span className="text-[8px] font-black text-blue-600/70">{idx + 1}</span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="absolute inset-0 bg-blue-600/0 group-hover:bg-blue-600/10 transition-colors flex items-center justify-center">
-              <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-gray-900/80 text-white p-1 rounded-full shadow">
-                <ZoomIn className="w-3.5 h-3.5" />
-              </div>
+            <span className="text-xs sm:text-sm font-semibold truncate">{invertColors ? 'Dark ➔ Light' : 'Original'}</span>
+            <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
+              {invertColors && <div className="w-2 h-2 rounded-full bg-blue-600" />}
             </div>
           </button>
         </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">Paper Size</label>
+          <select
+            value={paperSize} onChange={(e) => setPaperSize(e.target.value)} disabled={isGlobalProcessing}
+            className="w-full px-2.5 py-2 text-xs sm:text-sm font-medium border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+          >
+            {Object.entries(PAPER_SIZES).map(([key, info]) => (
+              <option key={key} value={key}>{info.label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1.5">Orientation</label>
+          <select
+            value={orientation} onChange={(e) => setOrientation(e.target.value)} disabled={isGlobalProcessing}
+            className="w-full px-2.5 py-2 text-xs sm:text-sm font-medium border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
+          >
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </div>
       </div>
 
-      {!pdfJsLoaded ? (
-        <div className="h-40 border-2 border-dashed border-gray-200 rounded-xl flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-800/10">
-          <Loader2 className="w-6 h-6 animate-spin text-blue-500 mr-2" />
-          <span className="text-sm font-medium text-gray-500">Initializing document workspace...</span>
-        </div>
-      ) : files.length < 25 && (
-        <div {...getRootProps()} className={`h-40 border-2 border-dashed rounded-xl flex flex-col items-center justify-center p-6 cursor-pointer mb-6 transition-all ${isGlobalProcessing ? "opacity-50 pointer-events-none" : "border-gray-300 dark:border-gray-700 hover:border-blue-500 hover:bg-gray-50 dark:hover:bg-gray-800/50"}`}>
-          <input {...getInputProps()} />
-          <UploadCloud className="w-10 h-10 mb-3 text-gray-400" />
-          <p className="font-medium text-gray-700 dark:text-gray-200 text-center">Drag up to 25 PDFs here</p>
-        </div>
-      )}
+      {/* Collapsible Fine-Tune Layout & Watermark Drawer */}
+      <div className="border-t border-gray-100 dark:border-gray-800 pt-3">
+        <button
+          type="button"
+          onClick={() => setShowFineTune(!showFineTune)}
+          className="w-full flex items-center justify-between gap-2 text-left group"
+        >
+          <div className="min-w-0">
+            <span className="text-xs font-bold text-gray-700 dark:text-gray-300 group-hover:text-blue-600 dark:group-hover:text-blue-400 flex items-center gap-1.5 transition-colors">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-500" />
+              Fine-Tune Layout &amp; Watermark
+            </span>
+            {!showFineTune && (
+              <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                {gutterMargin === 'none' ? 'No spiral' : `${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`} · {pageMargin}pt margin{nUp > 1 ? ` · ${slideGap}pt gap` : ''} · Outline {showOutline ? 'ON' : 'OFF'}
+              </p>
+            )}
+          </div>
+          <span className="p-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 group-hover:text-blue-500 flex-shrink-0">
+            {showFineTune ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
 
-      {hasFiles && (
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm transition-colors">
-          {files.length > 1 && (
-            <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center">
-                  <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
-                  <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
-                </div>
-                <span className="text-[11px] text-gray-500 dark:text-gray-400">Drag rows to reorder</span>
-              </div>
-              {isMerging && (
-                <div className="flex items-center gap-2 pl-7">
-                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 flex-shrink-0">Output Name:</span>
-                  <div className="flex-1 flex items-center max-w-sm bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
-                    <input
-                      type="text"
-                      value={mergedFilename}
-                      onChange={(e) => setMergedFilename(e.target.value)}
-                      disabled={isGlobalProcessing}
-                      placeholder="PrepPrint_Merged"
-                      className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
-                    />
-                    <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
-                  </div>
-                </div>
-              )}
+        {showFineTune && (
+          <div className={`mt-3 grid grid-cols-1 ${isCompactHero ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-1'} gap-3 pt-2`}>
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Spiral Binding Margin</label>
+              <select
+                value={gutterMargin} onChange={(e) => setGutterMargin(e.target.value)} disabled={isGlobalProcessing}
+                className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer text-xs sm:text-sm"
+              >
+                <option value="none">None (Full Width)</option>
+                <option value="left">Left Spiral Margin</option>
+                <option value="alternating">Alternating (Double-Sided)</option>
+              </select>
             </div>
+
+            <div className="p-2.5 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50/50 dark:bg-gray-800/40">
+              <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                <span>Page Margins</span>
+                <span className="text-blue-600 dark:text-blue-400 font-bold">{pageMargin} pt</span>
+              </div>
+              <input
+                type="range" min="0" max="40" step="2" value={pageMargin}
+                disabled={isGlobalProcessing}
+                onChange={(e) => setPageMargin(Number(e.target.value))}
+                className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
+              />
+              <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
+                <span>0 pt (Edge)</span>
+                <span>40 pt (Wide)</span>
+              </div>
+            </div>
+
+            <div className={`p-2.5 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50/50 dark:bg-gray-800/40 ${nUp === 1 ? 'opacity-50' : ''}`}>
+              <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                <span>Gap Between Slides</span>
+                <span className="text-blue-600 dark:text-blue-400 font-bold">{slideGap} pt</span>
+              </div>
+              <input
+                type="range" min="0" max="30" step="2" value={slideGap}
+                disabled={isGlobalProcessing || nUp === 1}
+                onChange={(e) => setSlideGap(Number(e.target.value))}
+                className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:cursor-not-allowed"
+              />
+              <div className="flex justify-between text-[10px] text-gray-400 mt-0.5">
+                <span>0 pt (Touch)</span>
+                <span>30 pt (Spaced)</span>
+              </div>
+            </div>
+
+            <div className="p-2.5 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50/50 dark:bg-gray-800/40 flex flex-col justify-between">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">Slide Outline</span>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setShowOutline(!showOutline)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${showOutline ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
+                >
+                  {showOutline ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <div className={`flex items-center justify-between gap-1.5 transition-opacity ${showOutline ? 'opacity-100' : 'opacity-30 pointer-events-none'}`}>
+                <div className="flex items-center gap-1.5">
+                  {OUTLINE_PRESETS.map(preset => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      title={preset.label}
+                      disabled={isGlobalProcessing}
+                      onClick={() => setOutlineColor(preset.value)}
+                      className={`w-5 h-5 rounded-full border-2 border-gray-400 dark:border-gray-500 transition-transform ${outlineColor.toLowerCase() === preset.value ? 'ring-2 ring-blue-500 scale-110' : 'hover:scale-110'}`}
+                      style={{ backgroundColor: preset.value }}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:border-blue-500">
+                  <span className="w-3 h-3 rounded-full border border-gray-400 inline-block" style={{ backgroundColor: outlineColor }} />
+                  <span>Custom</span>
+                  <input
+                    type="color"
+                    value={outlineColor}
+                    disabled={isGlobalProcessing}
+                    onChange={(e) => setOutlineColor(e.target.value)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className={isCompactHero ? 'sm:col-span-2' : ''}>
+              <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Watermark Text</label>
+              <input
+                type="text" value={watermark} onChange={(e) => setWatermark(e.target.value)} disabled={isGlobalProcessing}
+                placeholder="Leave blank for no watermark"
+                className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // Reusable Live Print Sheet Preview Card
+  const renderLiveSheetPreview = () => (
+    <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-gray-200 dark:border-slate-800">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center gap-1">
+              <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet
+            </h4>
+            {invertColors && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                Ink Saver ON
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-1">
+            <span className="font-bold text-gray-700 dark:text-slate-200">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-600 dark:text-blue-400">{nUp}-Up</span>
+            {hasGridFlip && ` (${previewCols}×${previewRows}${gridLayout === 'auto' ? ' Auto' : ''})`}
+          </p>
+          {totalKeptPages > 0 && (
+            <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+              {totalKeptPages} page{totalKeptPages === 1 ? '' : 's'} ➔ {estimatedSheets} sheet{estimatedSheets === 1 ? '' : 's'}
+              {totalKeptPages > estimatedSheets && ` (${paperSavedPct}% less paper)`}
+            </p>
           )}
-
-          <div className="space-y-3 mb-6">
-            {files.map((f, index) => {
-              const pagesData = pageMaps[f.id] || [];
-              const excludedCount = pagesData.filter(p => !p.keep).length;
-              const isEditingThis = editingFileId === f.id;
-              const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
-              const canDrag = files.length > 1 && !isGlobalProcessing && f.status !== 'processing' && !isEditingThis;
-              const isDragTarget = dragOverFileIdx === index && draggedFileIdx !== null && draggedFileIdx !== index;
-
-              return (
-                <div
-                  key={f.id}
-                  draggable={canDrag}
-                  onDragStart={() => { if (canDrag) setDraggedFileIdx(index); }}
-                  onDragOver={(e) => {
-                    if (draggedFileIdx === null) return;
-                    e.preventDefault();
-                    if (dragOverFileIdx !== index) setDragOverFileIdx(index);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    reorderFile(draggedFileIdx, index);
-                    setDraggedFileIdx(null);
-                    setDragOverFileIdx(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggedFileIdx(null);
-                    setDragOverFileIdx(null);
-                  }}
-                  className={`p-3 border rounded-lg transition-all ${
-                    isDragTarget
-                      ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/50 dark:bg-blue-900/20'
-                      : draggedFileIdx === index
-                        ? 'opacity-50 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/30'
-                        : 'border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30'
+          <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+            {hasGridFlip && (
+              <>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('auto')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'auto'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
                   }`}
                 >
-                  <div className="flex justify-between items-center mb-2 gap-2">
-                    <div className="flex items-center space-x-2.5 overflow-hidden flex-1 min-w-0">
-                      {files.length > 1 && (
-                        <GripVertical
-                          className={`w-4 h-4 flex-shrink-0 text-gray-400 ${canDrag ? 'cursor-grab active:cursor-grabbing hover:text-blue-500' : 'opacity-30'}`}
-                        />
-                      )}
-                      <FileText className={`w-5 h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
-                      <div className="flex flex-col min-w-0 flex-1">
-                        {isEditingThis ? (
-                          <div className="flex items-center gap-1.5">
-                            <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editingName}
-                                onChange={(e) => setEditingName(e.target.value)}
-                                onBlur={() => commitRename(f.id)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitRename(f.id);
-                                  if (e.key === 'Escape') cancelRename();
-                                }}
-                                placeholder={`PrepPrint_${stripPdfExt(f.file.name)}`}
-                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
-                              />
-                              <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
-                            </div>
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => commitRename(f.id)}
-                              title="Save name"
-                              className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
-                              title="Click to rename output file"
-                              className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                            >
-                              <span className="font-bold mr-2 text-gray-400">{index + 1}.</span>
-                              {displayName}
-                            </span>
-                            {f.customName && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
-                                Renamed
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {pagesData.length > 0 && <span className="text-xs text-gray-400 mt-0.5">Total Pages: {pagesData.length} {excludedCount > 0 && `(${excludedCount} page(s) sliced out)`}</span>}
-                      </div>
-                    </div>
-                    <div className="flex items-center space-x-1 flex-shrink-0">
-                      {f.status !== 'processing' && !isGlobalProcessing && (
-                        <>
-                          {!isEditingThis && (
-                            <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
-                          )}
-                          <button onClick={() => openSliceModal(f)} title="Slice & Inspect Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
-                          <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
-                          <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-5 h-5" /></button>
-                          <div className="w-px h-5 bg-gray-300 dark:bg-gray-700 mx-1"></div>
-                          <button onClick={() => removeFile(f.id)} className="p-1 text-gray-400 hover:text-red-500 transition-colors"><X className="w-5 h-5" /></button>
-                        </>
-                      )}
-                      {f.status === 'processing' && <Loader2 className="w-5 h-5 text-blue-500 animate-spin" />}
-                      {f.status === 'success' && <CheckCircle className="w-5 h-5 text-green-500" />}
-                      {f.status === 'error' && <AlertCircle className="w-5 h-5 text-red-500" />}
-                    </div>
-                  </div>
-                  {f.status !== 'idle' && (
-                    <div className="mt-2">
-                      <div className="flex justify-between text-xs mb-1 text-gray-500 dark:text-gray-400">
-                        <span className={f.status === 'error' ? 'text-red-500 font-semibold' : ''}>{f.statusText}</span>
-                        <span>{f.progress}%</span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
-                        <div className="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style={{ width: `${f.progress}%` }}></div>
-                      </div>
-                    </div>
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('vertical')}
+                  title={`${baseCols} across × ${baseRows} down`}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'vertical'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  {baseCols}×{baseRows}
+                </button>
+                <button
+                  type="button"
+                  disabled={isGlobalProcessing}
+                  onClick={() => setGridLayout('horizontal')}
+                  title={`${baseRows} across × ${baseCols} down`}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                    gridLayout === 'horizontal'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  {baseRows}×{baseCols}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              disabled={isGlobalProcessing}
+              onClick={() => {
+                setSheetZoom(1);
+                setSheetPan({ x: 0, y: 0 });
+                setShowSheetLightbox(true);
+              }}
+              className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-all flex items-center gap-1 disabled:opacity-50"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Inspect</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Clickable Sheet Miniature */}
+        <button
+          type="button"
+          disabled={isGlobalProcessing}
+          onClick={() => {
+            setSheetZoom(1);
+            setSheetPan({ x: 0, y: 0 });
+            setShowSheetLightbox(true);
+          }}
+          title="Click to inspect full print sheet"
+          className="group flex-shrink-0 bg-white border border-gray-300 dark:border-slate-600 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden hover:ring-2 hover:ring-blue-500 cursor-zoom-in"
+          style={{
+            width: `${previewWidthPx}px`,
+            height: `${previewHeightPx}px`,
+            paddingTop: `${previewMarginPx}px`,
+            paddingBottom: `${previewMarginPx}px`,
+            paddingRight: `${previewMarginPx}px`,
+            paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating' ? `${previewMarginPx + 8}px` : `${previewMarginPx}px`
+          }}
+        >
+          {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
+            <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 flex flex-col justify-around py-1">
+              {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 mx-auto" />)}
+            </div>
+          )}
+          <div
+            className="w-full h-full grid transition-all duration-200"
+            style={{
+              gap: nUp === 1 ? '0px' : `${previewGapPx}px`,
+              gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
+              gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
+            }}
+          >
+            {[...Array(nUp)].map((_, idx) => {
+              const realSlide = previewSlides[idx];
+              return (
+                <div
+                  key={idx}
+                  className={`rounded-[2px] flex items-center justify-center relative overflow-hidden ${realSlide ? 'bg-white' : 'bg-blue-500/15'}`}
+                  style={{
+                    border: showOutline ? `1px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
+                  }}
+                >
+                  {realSlide ? (
+                    <img
+                      src={realSlide.thumbnail}
+                      alt={`Slide ${realSlide.displayNum}`}
+                      className="w-full h-full object-contain pointer-events-none"
+                      style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                    />
+                  ) : (
+                    <span className="text-[8px] font-black text-blue-600/70">{idx + 1}</span>
                   )}
                 </div>
               );
             })}
           </div>
-          <div className="flex flex-col sm:flex-row gap-3">
-            <button
-              onClick={handleProcessAll}
-              disabled={isGlobalProcessing || files.length === 0}
-              className="flex-1 py-3 px-4 font-bold rounded-lg transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
+          <div className="absolute inset-0 bg-blue-600/0 group-hover:bg-blue-600/10 transition-colors flex items-center justify-center">
+            <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-gray-900/80 text-white p-1 rounded-full shadow">
+              <ZoomIn className="w-3.5 h-3.5" />
+            </div>
+          </div>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="w-full max-w-5xl mx-auto mt-4 sm:mt-6 px-4 pb-8">
+      {/* EMPTY STATE: Upload-First Hero (zero scroll on phone, calm & focused on PC) */}
+      {!hasFiles ? (
+        <div className="space-y-4">
+          {!pdfJsLoaded ? (
+            <div className="h-44 border-2 border-dashed border-gray-200 dark:border-gray-800 rounded-2xl flex items-center justify-center p-6 bg-gray-50 dark:bg-gray-900/40">
+              <Loader2 className="w-6 h-6 animate-spin text-blue-500 mr-2" />
+              <span className="text-sm font-medium text-gray-500">Initializing document workspace...</span>
+            </div>
+          ) : (
+            <div
+              {...getRootProps()}
+              className={`border-2 border-dashed rounded-2xl flex flex-col items-center justify-center px-6 py-10 sm:py-12 cursor-pointer transition-all ${
+                isDragActive
+                  ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/20 scale-[1.01]'
+                  : 'border-blue-300 dark:border-blue-800/80 bg-gradient-to-b from-blue-50/50 to-white dark:from-blue-950/20 dark:to-gray-900 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-gray-800/50'
+              }`}
             >
-              {allCompleted ? 'Re-Build with Current Settings' : 'Invert & Build Documents'}
-            </button>
-            <button
-              type="button"
-              onClick={handleClearQueue}
-              disabled={isGlobalProcessing || files.length === 0}
-              className="sm:w-auto px-5 py-3 font-bold rounded-lg transition-all border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-900/20 dark:hover:text-red-400 dark:hover:border-red-800 disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Clear Queue</span>
-            </button>
+              <input {...getInputProps()} />
+              <div className="w-12 h-12 rounded-2xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-3 shadow-sm">
+                <UploadCloud className="w-6 h-6" />
+              </div>
+              <p className="text-base sm:text-lg font-bold text-gray-800 dark:text-white text-center">
+                Tap to select or drop lecture PDFs
+              </p>
+              <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 text-center mt-1">
+                Up to 25 PDFs · Dark slides ➔ crisp printable white sheets
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
+                  {nUp}-Up {selectedPaper.label}
+                </span>
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+                  {invertColors ? 'Dark ➔ Light ON' : 'Original Colors'}
+                </span>
+                {gutterMargin !== 'none' && (
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
+                    Spiral Margin
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {renderSettingsPanel(true)}
+        </div>
+      ) : (
+        /* ACTIVE WORKSPACE: Clean 2-column Studio on PC, effortless top-to-bottom flow on Phone */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left Column (PC) / Top Section (Mobile): Queue + Live Sheet Preview + Primary CTA */}
+          <div className="lg:col-span-7 space-y-4">
+            {/* Uploaded PDF Queue Card */}
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 shadow-sm transition-colors">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-gray-800 dark:text-white">
+                    Lecture Queue ({files.length}/25)
+                  </h3>
+                  {totalKeptPages > 0 && (
+                    <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+                      · {totalKeptPages} pages
+                    </span>
+                  )}
+                </div>
+                {files.length < 25 && pdfJsLoaded && !isGlobalProcessing && (
+                  <div
+                    {...getRootProps()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer transition-colors"
+                  >
+                    <input {...getInputProps()} />
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add PDFs</span>
+                  </div>
+                )}
+              </div>
+
+              {files.length > 1 && (
+                <div className="mb-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center">
+                      <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
+                      <label htmlFor="mergeToggle" className="ml-2.5 text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-1.5 text-blue-500" />Merge all into 1 PDF</label>
+                    </div>
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400 hidden sm:inline">Drag rows to reorder</span>
+                  </div>
+                  {isMerging && (
+                    <div className="flex items-center gap-2 pl-6">
+                      <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 flex-shrink-0">Name:</span>
+                      <div className="flex-1 flex items-center max-w-sm bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                        <input
+                          type="text"
+                          value={mergedFilename}
+                          onChange={(e) => setMergedFilename(e.target.value)}
+                          disabled={isGlobalProcessing}
+                          placeholder="PrepPrint_Merged"
+                          className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                        />
+                        <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                {files.map((f, index) => {
+                  const pagesData = pageMaps[f.id] || [];
+                  const excludedCount = pagesData.filter(p => !p.keep).length;
+                  const isEditingThis = editingFileId === f.id;
+                  const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
+                  const canDrag = files.length > 1 && !isGlobalProcessing && f.status !== 'processing' && !isEditingThis;
+                  const isDragTarget = dragOverFileIdx === index && draggedFileIdx !== null && draggedFileIdx !== index;
+
+                  return (
+                    <div
+                      key={f.id}
+                      draggable={canDrag}
+                      onDragStart={() => { if (canDrag) setDraggedFileIdx(index); }}
+                      onDragOver={(e) => {
+                        if (draggedFileIdx === null) return;
+                        e.preventDefault();
+                        if (dragOverFileIdx !== index) setDragOverFileIdx(index);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        reorderFile(draggedFileIdx, index);
+                        setDraggedFileIdx(null);
+                        setDragOverFileIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedFileIdx(null);
+                        setDragOverFileIdx(null);
+                      }}
+                      className={`p-3 border rounded-xl transition-all ${
+                        isDragTarget
+                          ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/50 dark:bg-blue-900/20'
+                          : draggedFileIdx === index
+                            ? 'opacity-50 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/30'
+                            : 'border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30'
+                      }`}
+                    >
+                      <div className="flex justify-between items-center gap-2">
+                        <div className="flex items-center space-x-2 overflow-hidden flex-1 min-w-0">
+                          {files.length > 1 && (
+                            <GripVertical
+                              className={`w-4 h-4 flex-shrink-0 text-gray-400 hidden sm:block ${canDrag ? 'cursor-grab active:cursor-grabbing hover:text-blue-500' : 'opacity-30'}`}
+                            />
+                          )}
+                          <FileText className={`w-4 h-4 sm:w-5 sm:h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
+                          <div className="flex flex-col min-w-0 flex-1">
+                            {isEditingThis ? (
+                              <div className="flex items-center gap-1.5">
+                                <div className="flex items-center flex-1 max-w-sm bg-white dark:bg-gray-900 border border-blue-500 rounded-md overflow-hidden ring-2 ring-blue-500/20">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingName}
+                                    onChange={(e) => setEditingName(e.target.value)}
+                                    onBlur={() => commitRename(f.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitRename(f.id);
+                                      if (e.key === 'Escape') cancelRename();
+                                    }}
+                                    placeholder={`PrepPrint_${stripPdfExt(f.file.name)}`}
+                                    className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                                  />
+                                  <span className="px-2 py-1 text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-l border-gray-200 dark:border-gray-700 select-none">.pdf</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() => commitRename(f.id)}
+                                  title="Save name"
+                                  className="p-1 rounded bg-blue-600 text-white hover:bg-blue-700"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
+                                  title="Click to rename output file"
+                                  className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                                >
+                                  <span className="font-bold mr-1.5 text-gray-400">{index + 1}.</span>
+                                  {displayName}
+                                </span>
+                                {f.customName && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
+                                    Renamed
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {pagesData.length > 0 && (
+                              <span className="text-[11px] text-gray-400 mt-0.5">
+                                {pagesData.length} pages {excludedCount > 0 && `(${excludedCount} sliced out)`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-0.5 sm:space-x-1 flex-shrink-0">
+                          {f.status !== 'processing' && !isGlobalProcessing && (
+                            <>
+                              {!isEditingThis && (
+                                <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
+                              )}
+                              <button onClick={() => openSliceModal(f)} title="Slice & Inspect Pages" className="p-1.5 rounded text-gray-500 dark:text-gray-300 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
+                              {files.length > 1 && (
+                                <>
+                                  <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-4 h-4" /></button>
+                                  <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-4 h-4" /></button>
+                                </>
+                              )}
+                              <button onClick={() => removeFile(f.id)} title="Remove file" className="p-1 text-gray-400 hover:text-red-500 transition-colors"><X className="w-4 h-4" /></button>
+                            </>
+                          )}
+                          {f.status === 'processing' && <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />}
+                          {f.status === 'success' && <CheckCircle className="w-4 h-4 text-green-500" />}
+                          {f.status === 'error' && <AlertCircle className="w-4 h-4 text-red-500" />}
+                        </div>
+                      </div>
+                      {f.status !== 'idle' && (
+                        <div className="mt-2">
+                          <div className="flex justify-between text-[11px] mb-1 text-gray-500 dark:text-gray-400">
+                            <span className={f.status === 'error' ? 'text-red-500 font-semibold' : ''}>{f.statusText}</span>
+                            <span>{f.progress}%</span>
+                          </div>
+                          <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
+                            <div className="bg-blue-600 h-1.5 rounded-full transition-all duration-300" style={{ width: `${f.progress}%` }}></div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Print Sheet Preview */}
+            {renderLiveSheetPreview()}
+
+            {/* Desktop Primary CTA (Mobile gets sticky bar below so it's always reachable) */}
+            <div className="hidden lg:flex gap-3">
+              <button
+                onClick={handleProcessAll}
+                disabled={isGlobalProcessing || files.length === 0}
+                className="flex-1 py-3 px-4 font-bold rounded-xl transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
+              >
+                {allCompleted ? 'Re-Build with Current Settings' : 'Invert & Build Documents'}
+              </button>
+              <button
+                type="button"
+                onClick={handleClearQueue}
+                disabled={isGlobalProcessing || files.length === 0}
+                className="px-4 py-3 font-bold rounded-xl transition-all border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-900/20 dark:hover:text-red-400 dark:hover:border-red-800 disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Clear</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Right Column (PC, Sticky) / Below Preview (Mobile): Print Settings */}
+          <div className="lg:col-span-5 lg:sticky lg:top-4 space-y-4">
+            {renderSettingsPanel(false)}
+          </div>
+
+          {/* Mobile Sticky Bottom Action Bar */}
+          <div className="lg:hidden sticky bottom-3 z-30 col-span-1">
+            <div className="bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border border-gray-200 dark:border-gray-800 rounded-2xl p-2.5 shadow-xl flex items-center gap-2">
+              <button
+                onClick={handleProcessAll}
+                disabled={isGlobalProcessing || files.length === 0}
+                className="flex-1 py-3 px-4 font-bold text-sm rounded-xl transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-50"
+              >
+                {allCompleted ? 'Re-Build Documents' : 'Invert & Build PDF'}
+              </button>
+              <button
+                type="button"
+                onClick={handleClearQueue}
+                disabled={isGlobalProcessing || files.length === 0}
+                title="Clear Queue"
+                className="p-3 font-bold rounded-xl transition-all border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Exam Rage Mini-Game Overlay while Render Processes */}
-      {isGlobalProcessing && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none">
-          <div className="w-full max-w-xl bg-slate-900/40 border border-slate-800 rounded-2xl shadow-2xl p-6 flex flex-col items-center backdrop-blur-sm">
-            <div className="w-full flex justify-between items-center mb-4 pb-3 border-b border-slate-800">
-              <div className="flex items-center space-x-2"><Zap className="w-4 h-4 text-blue-500 animate-bounce" /><h3 className="font-extrabold text-slate-200 text-sm tracking-wide uppercase">Exam Rage: Performance Core</h3></div>
-              <div className="bg-blue-500/10 text-blue-400 text-xs font-black px-3 py-1 rounded-lg tracking-wider">SCORE: {gameScore}</div>
+      {/* Exam Rage Mini-Game Overlay while Render Processes (Touch-Locked + Hide Game + Instant Cancel) */}
+      {isGlobalProcessing && !isGameMinimized && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none overflow-hidden touch-none">
+          <div className="w-full max-w-xl bg-slate-900/80 border border-slate-800 rounded-2xl shadow-2xl p-4 sm:p-6 flex flex-col items-center backdrop-blur-sm">
+            <div className="w-full flex items-center justify-between gap-2 mb-3 pb-3 border-b border-slate-800">
+              <div className="flex items-center space-x-2 min-w-0">
+                <Zap className="w-4 h-4 text-blue-500 animate-bounce flex-shrink-0" />
+                <h3 className="font-extrabold text-slate-200 text-xs sm:text-sm tracking-wide uppercase truncate">Exam Rage</h3>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="bg-blue-500/15 text-blue-400 text-xs font-black px-2.5 py-1 rounded-lg tracking-wider">
+                  SCORE: {gameScore}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsGameMinimized(true)}
+                  title="Hide game and wait in background"
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors"
+                >
+                  Hide Game
+                </button>
+              </div>
             </div>
-            <div className="relative border border-slate-800/80 bg-slate-950 rounded-xl overflow-hidden cursor-crosshair shadow-inner w-full"><canvas ref={canvasRef} className="block w-full" /></div>
-            <div className="w-full mt-5 space-y-2">
-              <div className="flex justify-between text-[11px] text-slate-400 font-bold px-1 tracking-wide"><span>Inverting Document Color Space...</span></div>
-              <div className="w-full bg-slate-950 border border-slate-800 rounded-full h-2 p-0.5 overflow-hidden"><div className="bg-gradient-to-r from-blue-500 to-indigo-600 h-1 rounded-full animate-pulse" style={{ width: '75%' }}></div></div>
+
+            <div className="relative border border-slate-800/80 bg-slate-950 rounded-xl overflow-hidden cursor-crosshair shadow-inner w-full touch-none">
+              <canvas ref={canvasRef} className="block w-full touch-none" />
             </div>
+
+            <div className="w-full mt-4 space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px] text-slate-400 font-bold px-1 tracking-wide">
+                  <span>Inverting Document Color Space...</span>
+                  <span className="text-blue-400">Swipe to slice</span>
+                </div>
+                <div className="w-full bg-slate-950 border border-slate-800 rounded-full h-2 p-0.5 overflow-hidden">
+                  <div className="bg-gradient-to-r from-blue-500 to-indigo-600 h-1 rounded-full animate-pulse" style={{ width: '75%' }}></div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancelProcessing}
+                  className="px-3 py-1.5 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-300 text-xs font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <StopCircle className="w-3.5 h-3.5" />
+                  <span>Cancel Processing</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Minimized Background Processing Banner (when user hides Exam Rage) */}
+      {isGlobalProcessing && isGameMinimized && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md bg-slate-900 text-white border border-slate-700 rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Loader2 className="w-4 h-4 text-blue-400 animate-spin flex-shrink-0" />
+            <div className="min-w-0">
+              <p className="text-xs font-bold truncate">Building your PDF...</p>
+              <p className="text-[11px] text-slate-400 truncate">Inverting &amp; arranging slides</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsGameMinimized(false)}
+              className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>Play</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelProcessing}
+              className="px-2.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-300 text-xs font-bold transition-colors"
+            >
+              Cancel
+            </button>
           </div>
         </div>
       )}
@@ -1724,7 +1992,7 @@ export function FileUpload() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
-                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice Chapter:</span></div>
+                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice:</span></div>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -1743,10 +2011,10 @@ export function FileUpload() {
                     onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
                   />
-                  <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
+                  <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range</button>
                   <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
                 </div>
-                <button onClick={closeSliceModal} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
+                <button onClick={closeSliceModal} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply &amp; Close</button>
               </div>
 
               {/* Quick Student Slicing Actions */}
@@ -1800,8 +2068,8 @@ export function FileUpload() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6 bg-gray-100/50 dark:bg-gray-900/20">
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-100/50 dark:bg-gray-900/20">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-6">
                 {currentModalPages.map((page, pIdx) => (
                   <div
                     key={pIdx}
