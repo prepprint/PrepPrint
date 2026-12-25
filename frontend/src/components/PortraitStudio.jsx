@@ -954,4 +954,129 @@ export default function PortraitStudio() {
                           onChange={(e) => setShowNameDate(e.target.checked)}
                           className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
                         />
-                   
+                      </label>
+                      {showNameDate && (
+                        <div className="space-y-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={candidateName}
+                            onChange={(e) => setCandidateName(e.target.value)}
+                            placeholder="Candidate Full Name"
+                            className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={photoDate}
+                              onChange={(e) => setPhotoDate(e.target.value)}
+                              placeholder="DD-MM-YYYY"
+                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                            />
+                            <input
+                              type="date"
+                              title="Pick date from calendar"
+                              onChange={(e) => {
+                                if (e.target.value) setPhotoDate(formatDateDDMMYYYY(e.target.value));
+                              }}
+                              className="w-9 px-1 py-1 text-xs bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-700 dark:text-gray-200 cursor-pointer"
+                            />
+                          </div>
+                          <label className="flex items-center gap-2 text-[11px] font-semibold text-blue-800 dark:text-blue-300 cursor-pointer pt-0.5">
+                            <input
+                              type="checkbox"
+                              checked={showDopPrefix}
+                              onChange={(e) => setShowDopPrefix(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-blue-600 rounded cursor-pointer"
+                            />
+                            <span>Add &ldquo;DOP:&rdquo; prefix before date</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Export & Print Controls */}
+                <div
+                  className={`pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col gap-2.5 ${
+                    !activeDisplayUrl ? 'opacity-30 pointer-events-none' : ''
+                  }`}
+                >
+                  <div className="flex items-center bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
+                    <input
+                      type="text"
+                      value={outputName}
+                      onChange={(e) => setOutputName(e.target.value)}
+                      placeholder={
+                        mode === 'passport'
+                          ? `PrepPrint_${activeExamPreset.id}`
+                          : 'PrepPrint_Cutout'
+                      }
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadImage('jpg')}
+                      className="py-2.5 px-2 bg-gray-900 dark:bg-white dark:text-gray-900 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:opacity-90"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span className="truncate">
+                        {mode === 'passport' && activeExamPreset.maxKb
+                          ? `JPG (≤${activeExamPreset.maxKb} KB)`
+                          : 'Save JPG'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadImage('png')}
+                      className="py-2.5 px-2 bg-gray-100 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-800 dark:text-gray-200 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-gray-200 dark:hover:bg-slate-700"
+                    >
+                      <Download className="w-4 h-4 shrink-0" /> Save PNG
+                    </button>
+                  </div>
+
+                  {lastSavedInfo && (
+                    <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> {lastSavedInfo}
+                    </p>
+                  )}
+
+                  {mode === 'passport' && (
+                    <>
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-black text-gray-500 uppercase tracking-wider mb-1">
+                          Print Paper Size (35×45 mm Grid)
+                        </label>
+                        <select
+                          value={paperSize}
+                          onChange={(e) => setPaperSize(e.target.value)}
+                          className="w-full px-3 py-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          {SHEET_SIZES.map((s) => (
+                            <option key={s.value} value={s.value}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDownloadSheet}
+                        className="w-full py-3 bg-green-600 text-white text-sm font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
+                      >
+                        <Printer className="w-5 h-5" /> Export {paperSize.toUpperCase()} Sheet
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
