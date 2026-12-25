@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import {
   UploadCloud, LayoutTemplate, Copy, FileText, Loader2, Trash2, Printer, Plus, X,
-  RotateCw, Crop, Scissors, ArrowLeftRight, Check, RotateCcw, Camera, CreditCard
+  RotateCw, Crop, Scissors, ArrowLeftRight, Check, RotateCcw, Camera, CreditCard, ZoomIn, ZoomOut
 } from 'lucide-react';
 
 const PAPER_SIZES = {
@@ -76,6 +76,10 @@ export default function IdScanner() {
   const [selectedAssets, setSelectedAssets] = useState([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState('');
+  const [sheetZoom, setSheetZoom] = useState(100);
+  const [dragSlotIdx, setDragSlotIdx] = useState(null);
+  const [dragOverSlotIdx, setDragOverSlotIdx] = useState(null);
+  const sheetViewportRef = useRef(null);
 
   // Quick Crop Modal State (images only, 100% browser-side)
   const [cropAsset, setCropAsset] = useState(null);
@@ -463,6 +467,39 @@ export default function IdScanner() {
     });
   };
 
+  const swapTwoSlots = (fromIdx, toIdx) => {
+    if (fromIdx === null || toIdx === null || fromIdx === toIdx) return;
+    setSelectedAssets((prev) => {
+      if (fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[fromIdx], copy[toIdx]] = [copy[toIdx], copy[fromIdx]];
+      return copy;
+    });
+  };
+
+  const fillFrontAndBack = () => {
+    if (assets.length < 2 || totalSlots < 2) return;
+    const frontId = assets[0].id;
+    const backId = assets[1].id;
+    const filled = Array.from({ length: totalSlots }, (_, idx) => (idx % 2 === 0 ? frontId : backId));
+    setSelectedAssets(filled);
+    setError('');
+  };
+
+  // Smooth mouse-wheel zoom on live sheet preview
+  useEffect(() => {
+    const vp = sheetViewportRef.current;
+    if (!vp) return;
+    const onWheel = (e) => {
+      if (!e.ctrlKey && Math.abs(e.deltaY) < 4) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 10 : -10;
+      setSheetZoom((z) => Math.max(75, Math.min(180, z + delta)));
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, []);
+
   // 6. Send to Python Engine
   const handleGeneratePDF = async () => {
     if (selectedAssets.length === 0) return;
@@ -773,11 +810,21 @@ export default function IdScanner() {
                   .pdf
                 </span>
               </div>
+              {assets.length >= 2 && totalSlots >= 2 && (
+                <button
+                  type="button"
+                  onClick={fillFrontAndBack}
+                  title="Alternate first two uploaded images (Front & Back) across all slots"
+                  className="px-3 py-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Fill Front + Back
+                </button>
+              )}
               {selectedAssets.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSelectedAssets([])}
-                  className="px-3 py-1.5 text-xs font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 border border-red-200 dark:border-red-900/40 rounded-lg transition-colors"
+                  className="px-3 py-1.5 text-xs font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 border border-red-200 dark:border-red-900/40 rounded-lg transition-colors whitespace-nowrap"
                 >
                   Clear Sheet
                 </button>
@@ -803,9 +850,45 @@ export default function IdScanner() {
 
           {/* Live Sheet Visualizer Canvas */}
           <div className="flex-1 flex flex-col items-center justify-center">
+            <div className="mb-3 flex items-center gap-1.5 bg-white dark:bg-slate-900 px-2.5 py-1 rounded-xl border border-gray-200 dark:border-slate-800 shadow-sm">
+              <button
+                type="button"
+                disabled={sheetZoom <= 75}
+                onClick={() => setSheetZoom((z) => Math.max(75, z - 15))}
+                title="Zoom out preview"
+                className="p-1 text-gray-600 dark:text-slate-300 hover:text-blue-600 disabled:opacity-30"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheetZoom(100)}
+                title="Reset preview zoom"
+                className="px-1.5 text-[11px] font-black text-gray-700 dark:text-slate-200 tabular-nums hover:text-blue-600"
+              >
+                {sheetZoom}%
+              </button>
+              <button
+                type="button"
+                disabled={sheetZoom >= 180}
+                onClick={() => setSheetZoom((z) => Math.min(180, z + 15))}
+                title="Zoom in preview"
+                className="p-1 text-gray-600 dark:text-slate-300 hover:text-blue-600 disabled:opacity-30"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             <div
-              className="w-full max-w-sm bg-white border border-gray-300 shadow-2xl relative p-4 flex flex-col transition-all duration-200"
-              style={{ aspectRatio: `${selectedPaper.w} / ${selectedPaper.h}` }}
+              ref={sheetViewportRef}
+              className="w-full overflow-auto flex justify-center py-2"
+            >
+            <div
+              className="w-full bg-white border border-gray-300 shadow-2xl relative p-4 flex flex-col transition-all duration-150 shrink-0"
+              style={{
+                maxWidth: `${Math.round(384 * (sheetZoom / 100))}px`,
+                aspectRatio: `${selectedPaper.w} / ${selectedPaper.h}`
+              }}
             >
               {cardSizeMode === 'cr80' ? (
                 <div className="w-full h-full flex flex-col items-center justify-start pt-2">
@@ -830,10 +913,35 @@ export default function IdScanner() {
                       return (
                         <div
                           key={i}
+                          draggable={Boolean(asset)}
+                          onDragStart={() => asset && setDragSlotIdx(i)}
+                          onDragOver={(e) => {
+                            if (dragSlotIdx !== null && asset) {
+                              e.preventDefault();
+                              if (dragOverSlotIdx !== i) setDragOverSlotIdx(i);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverSlotIdx === i) setDragOverSlotIdx(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (dragSlotIdx !== null && dragSlotIdx !== i && asset) {
+                              swapTwoSlots(dragSlotIdx, i);
+                            }
+                            setDragSlotIdx(null);
+                            setDragOverSlotIdx(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragSlotIdx(null);
+                            setDragOverSlotIdx(null);
+                          }}
                           style={{ width: '100%', aspectRatio: '85.6 / 54' }}
-                          className={`relative rounded-sm flex items-center justify-center overflow-hidden border p-0.5 ${
-                            asset
-                              ? `${borderStyle} bg-white shadow-sm`
+                          className={`relative rounded-sm flex items-center justify-center overflow-hidden border p-0.5 transition-all ${
+                            dragOverSlotIdx === i
+                              ? 'ring-2 ring-blue-500 border-blue-500 scale-[1.02]'
+                              : asset
+                              ? `${borderStyle} bg-white shadow-sm cursor-grab active:cursor-grabbing`
                               : 'border-dashed border-gray-300 bg-gray-50'
                           }`}
                         >
@@ -900,9 +1008,34 @@ export default function IdScanner() {
                     return (
                       <div
                         key={i}
-                        className={`relative rounded flex items-center justify-center overflow-hidden border p-1 ${
-                          asset
-                            ? `${borderStyle} bg-white shadow-sm`
+                        draggable={Boolean(asset)}
+                        onDragStart={() => asset && setDragSlotIdx(i)}
+                        onDragOver={(e) => {
+                          if (dragSlotIdx !== null && asset) {
+                            e.preventDefault();
+                            if (dragOverSlotIdx !== i) setDragOverSlotIdx(i);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverSlotIdx === i) setDragOverSlotIdx(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragSlotIdx !== null && dragSlotIdx !== i && asset) {
+                            swapTwoSlots(dragSlotIdx, i);
+                          }
+                          setDragSlotIdx(null);
+                          setDragOverSlotIdx(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragSlotIdx(null);
+                          setDragOverSlotIdx(null);
+                        }}
+                        className={`relative rounded flex items-center justify-center overflow-hidden border p-1 transition-all ${
+                          dragOverSlotIdx === i
+                            ? 'ring-2 ring-blue-500 border-blue-500 scale-[1.02]'
+                            : asset
+                            ? `${borderStyle} bg-white shadow-sm cursor-grab active:cursor-grabbing`
                             : 'border-dashed border-gray-300 bg-gray-50'
                         }`}
                       >
@@ -949,10 +1082,11 @@ export default function IdScanner() {
                 </div>
               )}
             </div>
+            </div>
             <p className="text-[11px] text-gray-400 mt-3 text-center">
               {cardSizeMode === 'cr80'
-                ? `True CR80 Wallet Size (85.6 × 54 mm) on ${selectedPaper.label} · Print at 100% / Actual Size`
-                : `Fill Grid Cell mode on ${selectedPaper.label}`}
+                ? `True CR80 Wallet Size (85.6 × 54 mm) on ${selectedPaper.label} · Drag cards to swap · Scroll to zoom`
+                : `Fill Grid Cell mode on ${selectedPaper.label} · Drag cards to swap · Scroll to zoom`}
             </p>
           </div>
         </div>
@@ -1045,6 +1179,18 @@ export default function IdScanner() {
                     boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)'
                   }}
                 >
+                  {/* Subtle 3x3 alignment grid for straightening ID card edges */}
+                  <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div />
+                  </div>
                   <div
                     onPointerDown={(e) => handleCropPointerDown(e, 'nw')}
                     className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-white border-2 border-emerald-500 shadow cursor-nwse-resize touch-none"

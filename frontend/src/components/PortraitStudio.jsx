@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useDropzone } from 'react-dropzone';
 import {
   Scissors, UserSquare2, UploadCloud, Loader2, Download, Printer, Trash2,
-  Camera, Type, ZoomIn, CheckCircle2, Sparkles
+  Camera, Type, ZoomIn, CheckCircle2, Sparkles, RotateCcw, Eye, EyeOff
 } from 'lucide-react';
 import { removeBackground } from '@imgly/background-removal';
 
@@ -156,7 +156,10 @@ export default function PortraitStudio() {
 
   // Passport Framing + Optional Indian Exam Name & DOP Strip (100% browser-side)
   const [photoZoom, setPhotoZoom] = useState(100);
+  const [photoOffsetX, setPhotoOffsetX] = useState(0);
   const [photoOffsetY, setPhotoOffsetY] = useState(0);
+  const [showFaceGuide, setShowFaceGuide] = useState(true);
+  const [isDraggingFrame, setIsDraggingFrame] = useState(false);
   const [showNameDate, setShowNameDate] = useState(true);
   const [showDopPrefix, setShowDopPrefix] = useState(true);
   const [candidateName, setCandidateName] = useState('');
@@ -176,6 +179,8 @@ export default function PortraitStudio() {
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const cameraInputRef = useRef(null);
+  const passportFrameRef = useRef(null);
+  const frameDragRef = useRef(null);
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
@@ -239,6 +244,58 @@ export default function PortraitStudio() {
   const activeDisplayUrl = activeAsset
     ? activeAsset.processedUrl || (activeAsset.usingOriginal ? activeAsset.originalUrl : null)
     : null;
+
+  // Smooth mouse-wheel zoom inside the exam photo frame
+  useEffect(() => {
+    const frame = passportFrameRef.current;
+    if (!frame || mode !== 'passport' || !activeDisplayUrl) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 6 : -6;
+      setPhotoZoom((z) => Math.max(85, Math.min(200, z + delta)));
+    };
+    frame.addEventListener('wheel', onWheel, { passive: false });
+    return () => frame.removeEventListener('wheel', onWheel);
+  }, [mode, activeDisplayUrl]);
+
+  const resetFraming = () => {
+    setPhotoZoom(100);
+    setPhotoOffsetX(0);
+    setPhotoOffsetY(0);
+  };
+
+  const handleFramePointerDown = (e) => {
+    if (!passportFrameRef.current) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = passportFrameRef.current.getBoundingClientRect();
+    setIsDraggingFrame(true);
+    frameDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      frameW: Math.max(1, rect.width),
+      frameH: Math.max(1, rect.height),
+      origX: photoOffsetX,
+      origY: photoOffsetY
+    };
+  };
+
+  const handleFramePointerMove = (e) => {
+    const drag = frameDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dxPct = ((e.clientX - drag.startX) / drag.frameW) * 100;
+    const dyPct = ((e.clientY - drag.startY) / drag.frameH) * 100;
+    setPhotoOffsetX(Math.max(-25, Math.min(25, Math.round(drag.origX + dxPct))));
+    setPhotoOffsetY(Math.max(-25, Math.min(25, Math.round(drag.origY + dyPct))));
+  };
+
+  const handleFramePointerUp = (e) => {
+    if (frameDragRef.current && frameDragRef.current.pointerId === e.pointerId) {
+      frameDragRef.current = null;
+      setIsDraggingFrame(false);
+    }
+  };
 
   const handleSelectExamPreset = (presetId) => {
     const preset = EXAM_PHOTO_PRESETS.find((p) => p.id === presetId);
@@ -335,7 +392,7 @@ export default function PortraitStudio() {
           const finalScale = baseScale * (photoZoom / 100);
           const drawW = img.width * finalScale;
           const drawH = img.height * finalScale;
-          const dx = (targetW - drawW) / 2;
+          const dx = (targetW - drawW) / 2 + (photoOffsetX / 100) * targetW;
           const dy = (targetH - drawH) / 2 + (photoOffsetY / 100) * targetH;
 
           ctx.drawImage(img, dx, dy, drawW, drawH);
@@ -659,10 +716,19 @@ export default function PortraitStudio() {
                     </div>
                   </div>
                 ) : mode === 'passport' ? (
-                  /* Exact Exam Preset Live Frame Preview */
+                  /* Exact Exam Preset Live Frame Preview (Drag to Position + Wheel Zoom + Face Guide) */
                   <div className="flex flex-col items-center">
                     <div
-                      className="relative overflow-hidden shadow-2xl border-2 border-gray-300 dark:border-slate-700 rounded-sm"
+                      ref={passportFrameRef}
+                      onPointerDown={handleFramePointerDown}
+                      onPointerMove={handleFramePointerMove}
+                      onPointerUp={handleFramePointerUp}
+                      onPointerCancel={handleFramePointerUp}
+                      onDoubleClick={resetFraming}
+                      title="Drag to position · Scroll wheel to zoom · Double-click to reset"
+                      className={`relative overflow-hidden shadow-2xl border-2 border-gray-300 dark:border-slate-700 rounded-sm select-none touch-none ${
+                        isDraggingFrame ? 'cursor-grabbing' : 'cursor-grab'
+                      }`}
                       style={{
                         width: activeExamPreset.aspect === '1 / 1' ? '260px' : '250px',
                         aspectRatio: activeExamPreset.aspect,
@@ -672,14 +738,31 @@ export default function PortraitStudio() {
                       <img
                         src={activeDisplayUrl}
                         alt="Exam Photo Preview"
-                        className="w-full h-full object-cover select-none pointer-events-none"
+                        draggable={false}
+                        className="w-full h-full object-cover select-none pointer-events-none will-change-transform"
                         style={{
-                          transform: `translateY(${photoOffsetY}%) scale(${photoZoom / 100})`,
-                          transformOrigin: 'center center'
+                          transform: `translate(${photoOffsetX}%, ${photoOffsetY}%) scale(${photoZoom / 100})`,
+                          transformOrigin: 'center center',
+                          transition: isDraggingFrame ? 'none' : 'transform 60ms ease-out'
                         }}
                       />
+
+                      {/* Subtle NTA / UPSC Head & Eye Alignment Guide (Preview-only, never exported) */}
+                      {showFaceGuide && (
+                        <svg
+                          viewBox="0 0 100 128"
+                          preserveAspectRatio="none"
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                        >
+                          <line x1="50" y1="6" x2="50" y2="112" stroke="rgba(37, 99, 235, 0.35)" strokeWidth="0.6" strokeDasharray="2 2" />
+                          <line x1="18" y1="45" x2="82" y2="45" stroke="rgba(37, 99, 235, 0.45)" strokeWidth="0.6" strokeDasharray="2 2" />
+                          <ellipse cx="50" cy="48" rx="26" ry="33" fill="none" stroke="rgba(37, 99, 235, 0.65)" strokeWidth="0.9" strokeDasharray="3 2" />
+                          <path d="M 14 106 Q 50 86 86 106" fill="none" stroke="rgba(37, 99, 235, 0.45)" strokeWidth="0.8" strokeDasharray="3 2" />
+                        </svg>
+                      )}
+
                       {showNameDate && (candidateName.trim() || formattedDateLine) && (
-                        <div className="absolute bottom-0 inset-x-0 bg-white border-t border-gray-300 py-1.5 px-2 text-center leading-tight">
+                        <div className="absolute bottom-0 inset-x-0 bg-white border-t border-gray-300 py-1.5 px-2 text-center leading-tight pointer-events-none">
                           {candidateName.trim() && (
                             <p className="text-[11px] font-black text-slate-900 uppercase truncate">
                               {candidateName.trim()}
@@ -691,8 +774,39 @@ export default function PortraitStudio() {
                         </div>
                       )}
                     </div>
-                    <span className="text-[11px] font-bold text-gray-500 dark:text-slate-400 mt-2.5 text-center">
-                      {activeExamPreset.specNote}
+
+                    {/* Quick Frame Controls: Guide Toggle + Reset + Live Spec Pass */}
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowFaceGuide((v) => !v)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1 transition-colors ${
+                          showFaceGuide
+                            ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                            : 'bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {showFaceGuide ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        Face Guide {showFaceGuide ? 'On' : 'Off'}
+                      </button>
+                      {(photoZoom !== 100 || photoOffsetX !== 0 || photoOffsetY !== 0) && (
+                        <button
+                          type="button"
+                          onClick={resetFraming}
+                          className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 border border-gray-200 dark:border-slate-700 hover:border-blue-400 flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3 h-3" /> Reset
+                        </button>
+                      )}
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3" />
+                        {activeExamPreset.width}×{activeExamPreset.height}px
+                        {activeExamPreset.maxKb ? ` · ≤${activeExamPreset.maxKb} KB` : ''}
+                      </span>
+                    </div>
+
+                    <span className="text-[11px] text-gray-500 dark:text-slate-400 mt-1.5 text-center">
+                      Drag photo to align · Scroll wheel to zoom · {activeExamPreset.specNote}
                     </span>
                     {!activeAsset.processedUrl && (
                       <button
@@ -798,14 +912,26 @@ export default function PortraitStudio() {
                       <input
                         type="range"
                         min="85"
-                        max="160"
+                        max="200"
                         value={photoZoom}
                         onChange={(e) => setPhotoZoom(Number(e.target.value))}
                         className="w-full h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg accent-blue-600 cursor-pointer"
                       />
                       <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                        <span>Position (Left / Right)</span>
+                        <span className="tabular-nums">{photoOffsetX > 0 ? `+${photoOffsetX}%` : `${photoOffsetX}%`}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="-25"
+                        max="25"
+                        value={photoOffsetX}
+                        onChange={(e) => setPhotoOffsetX(Number(e.target.value))}
+                        className="w-full h-1.5 bg-gray-200 dark:bg-slate-700 rounded-lg accent-blue-600 cursor-pointer"
+                      />
+                      <div className="flex justify-between text-[11px] font-bold text-gray-600 dark:text-gray-300">
                         <span>Head Position (Up / Down)</span>
-                        <span>{photoOffsetY > 0 ? `+${photoOffsetY}%` : `${photoOffsetY}%`}</span>
+                        <span className="tabular-nums">{photoOffsetY > 0 ? `+${photoOffsetY}%` : `${photoOffsetY}%`}</span>
                       </div>
                       <input
                         type="range"
@@ -828,129 +954,4 @@ export default function PortraitStudio() {
                           onChange={(e) => setShowNameDate(e.target.checked)}
                           className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
                         />
-                      </label>
-                      {showNameDate && (
-                        <div className="space-y-1.5 pt-1">
-                          <input
-                            type="text"
-                            value={candidateName}
-                            onChange={(e) => setCandidateName(e.target.value)}
-                            placeholder="Candidate Full Name"
-                            className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
-                          />
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={photoDate}
-                              onChange={(e) => setPhotoDate(e.target.value)}
-                              placeholder="DD-MM-YYYY"
-                              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-900 dark:text-white outline-none focus:border-blue-500"
-                            />
-                            <input
-                              type="date"
-                              title="Pick date from calendar"
-                              onChange={(e) => {
-                                if (e.target.value) setPhotoDate(formatDateDDMMYYYY(e.target.value));
-                              }}
-                              className="w-9 px-1 py-1 text-xs bg-white dark:bg-slate-900 border border-blue-200 dark:border-slate-700 rounded-lg text-gray-700 dark:text-gray-200 cursor-pointer"
-                            />
-                          </div>
-                          <label className="flex items-center gap-2 text-[11px] font-semibold text-blue-800 dark:text-blue-300 cursor-pointer pt-0.5">
-                            <input
-                              type="checkbox"
-                              checked={showDopPrefix}
-                              onChange={(e) => setShowDopPrefix(e.target.checked)}
-                              className="w-3.5 h-3.5 accent-blue-600 rounded cursor-pointer"
-                            />
-                            <span>Add &ldquo;DOP:&rdquo; prefix before date</span>
-                          </label>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* Export & Print Controls */}
-                <div
-                  className={`pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col gap-2.5 ${
-                    !activeDisplayUrl ? 'opacity-30 pointer-events-none' : ''
-                  }`}
-                >
-                  <div className="flex items-center bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg overflow-hidden focus-within:ring-2 focus-within:ring-blue-500">
-                    <input
-                      type="text"
-                      value={outputName}
-                      onChange={(e) => setOutputName(e.target.value)}
-                      placeholder={
-                        mode === 'passport'
-                          ? `PrepPrint_${activeExamPreset.id}`
-                          : 'PrepPrint_Cutout'
-                      }
-                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-semibold bg-transparent text-gray-900 dark:text-white outline-none"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadImage('jpg')}
-                      className="py-2.5 px-2 bg-gray-900 dark:bg-white dark:text-gray-900 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:opacity-90"
-                    >
-                      <Download className="w-4 h-4 shrink-0" />
-                      <span className="truncate">
-                        {mode === 'passport' && activeExamPreset.maxKb
-                          ? `JPG (≤${activeExamPreset.maxKb} KB)`
-                          : 'Save JPG'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadImage('png')}
-                      className="py-2.5 px-2 bg-gray-100 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-800 dark:text-gray-200 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 hover:bg-gray-200 dark:hover:bg-slate-700"
-                    >
-                      <Download className="w-4 h-4 shrink-0" /> Save PNG
-                    </button>
-                  </div>
-
-                  {lastSavedInfo && (
-                    <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> {lastSavedInfo}
-                    </p>
-                  )}
-
-                  {mode === 'passport' && (
-                    <>
-                      <div className="pt-1">
-                        <label className="block text-[11px] font-black text-gray-500 uppercase tracking-wider mb-1">
-                          Print Paper Size (35×45 mm Grid)
-                        </label>
-                        <select
-                          value={paperSize}
-                          onChange={(e) => setPaperSize(e.target.value)}
-                          className="w-full px-3 py-2 text-xs font-bold bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg text-gray-800 dark:text-gray-200 outline-none focus:ring-2 focus:ring-blue-500"
-                        >
-                          {SHEET_SIZES.map((s) => (
-                            <option key={s.value} value={s.value}>
-                              {s.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleDownloadSheet}
-                        className="w-full py-3 bg-green-600 text-white text-sm font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-green-700 shadow-md"
-                      >
-                        <Printer className="w-5 h-5" /> Export {paperSize.toUpperCase()} Sheet
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
+                   

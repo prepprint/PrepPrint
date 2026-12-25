@@ -2425,8 +2425,12 @@
       return `<span class="px-2 py-0.5 rounded-md text-[10px] font-semibold ${styles[norm] || styles.Unstarted}">${label}</span>`;
     }
 
-    function buildYouTubeTopicSearchUrl(chapterName, topicName) {
-      const queryRaw = `Physics Wallah One Shot ${chapterName} ${topicName}`;
+    function buildYouTubeTopicSearchUrl(chapterName, topicName, teacherName = "") {
+      const cleanTeacher = String(teacherName || "").trim();
+      const prefix = !cleanTeacher || /self-study|custom/i.test(cleanTeacher)
+        ? "NEET One Shot"
+        : `${cleanTeacher} NEET One Shot`;
+      const queryRaw = `${prefix} ${chapterName} ${topicName}`;
       return `https://www.youtube.com/results?search_query=${encodeURIComponent(queryRaw).replace(/%20/g, "+")}`;
     }
 
@@ -2586,7 +2590,7 @@
       const ch = getChapterById(taskItem.chapterId);
       const teacher = appState.selectedTeachers[taskItem.chapterId] || (SUBJECT_TEACHERS[taskItem.subject] || SUBJECT_TEACHERS.Physics)[0];
       const savedCustomUrl = (appState.customVideoUrls && appState.customVideoUrls[taskItem.topicKey]) || "";
-      const defaultYtUrl = buildYouTubeTopicSearchUrl(taskItem.chapterName, taskItem.topicName);
+      const defaultYtUrl = buildYouTubeTopicSearchUrl(taskItem.chapterName, taskItem.topicName, teacher);
       const safeCustomUrl = /^https?:\/\//i.test(savedCustomUrl.trim()) ? savedCustomUrl.trim() : "";
       const watchHref = escapeHtml(safeCustomUrl || defaultYtUrl);
 
