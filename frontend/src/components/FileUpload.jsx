@@ -1,6 +1,11 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useRef, useMemo } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers, ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check } from 'lucide-react';
+import {
+  UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers,
+  ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check,
+  ZoomIn, ZoomOut, RotateCcw, ChevronLeft, ChevronRight, GripVertical,
+  Sparkles, Maximize2, Sun, Moon
+} from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
   1: [1, 1], 2: [2, 1], 3: [3, 1], 4: [2, 2],
@@ -23,6 +28,59 @@ const OUTLINE_PRESETS = [
   { label: 'Red', value: '#dc2626' }
 ];
 
+const PRINT_PRESETS = [
+  {
+    id: 'pw-4up',
+    label: 'PW Classic 4-Up',
+    hint: '4/page · Left spiral · Dark→Light',
+    settings: {
+      nUp: 4, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'left', pageMargin: 10, slideGap: 0,
+      showOutline: true, invertColors: true
+    }
+  },
+  {
+    id: 'dense-6up',
+    label: 'Dense 6-Up Saver',
+    hint: '6/page · Left spiral · Max ink save',
+    settings: {
+      nUp: 6, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'left', pageMargin: 8, slideGap: 0,
+      showOutline: true, invertColors: true
+    }
+  },
+  {
+    id: 'micro-8up',
+    label: 'Micro 8-Up Sheet',
+    hint: '8/page · Full width · Revision sheet',
+    settings: {
+      nUp: 8, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'none', pageMargin: 6, slideGap: 0,
+      showOutline: true, invertColors: true
+    }
+  },
+  {
+    id: 'large-2up',
+    label: '2-Up Large Notes',
+    hint: '2/page · Easy reading · Left spiral',
+    settings: {
+      nUp: 2, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'left', pageMargin: 10, slideGap: 0,
+      showOutline: true, invertColors: true
+    }
+  },
+  {
+    id: 'clean-1up',
+    label: '1-Up Clean Invert',
+    hint: 'Full slide · Landscape · Dark→Light',
+    settings: {
+      nUp: 1, orientation: 'landscape', gridLayout: 'auto',
+      gutterMargin: 'none', pageMargin: 6, slideGap: 0,
+      showOutline: false, invertColors: true
+    }
+  }
+];
+
 const stripPdfExt = (name) => (name || '').replace(/\.pdf$/i, '');
 
 const sanitizeFilename = (name) =>
@@ -32,6 +90,8 @@ const sanitizeFilename = (name) =>
       .replace(/\s+/g, ' ')
       .trim()
   ).trim();
+
+const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
 
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
@@ -68,10 +128,13 @@ export function FileUpload() {
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
   const [invertColors, setInvertColors] = useState(true);
-  const [whitenBg, setWhitenBg] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
+
+  // Drag-and-drop queue reorder state
+  const [draggedFileIdx, setDraggedFileIdx] = useState(null);
+  const [dragOverFileIdx, setDragOverFileIdx] = useState(null);
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
@@ -89,12 +152,41 @@ export function FileUpload() {
   const [pageMaps, setPageMaps] = useState({});
   const [fileAspects, setFileAspects] = useState({});
   const [activeModalFile, setActiveModalFile] = useState(null);
+  const [modalInvertPreview, setModalInvertPreview] = useState(true);
+  const [lastClickedPageIdx, setLastClickedPageIdx] = useState(null);
+
+  // Expanded Sheet Preview Lightbox
+  const [showSheetLightbox, setShowSheetLightbox] = useState(false);
+  const [sheetZoom, setSheetZoom] = useState(1);
+  const [sheetPan, setSheetPan] = useState({ x: 0, y: 0 });
+  const sheetViewportRef = useRef(null);
+  const sheetZoomRef = useRef(1);
+  const sheetPanRef = useRef({ x: 0, y: 0 });
+  const sheetDragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  // High-Res Slide Inspector inside Slice Modal
+  const [inspectPageIdx, setInspectPageIdx] = useState(null);
+  const [inspectHighResUrl, setInspectHighResUrl] = useState(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectZoom, setInspectZoom] = useState(1);
+  const [inspectPan, setInspectPan] = useState({ x: 0, y: 0 });
+  const inspectViewportRef = useRef(null);
+  const inspectZoomRef = useRef(1);
+  const inspectPanRef = useRef({ x: 0, y: 0 });
+  const inspectDragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+  const inspectPinchRef = useRef({ active: false, startDist: 0, startZoom: 1 });
+  const activePdfDocRef = useRef({ fileId: null, pdf: null });
 
   const [splitStart, setSplitStart] = useState('');
   const [splitEnd, setSplitEnd] = useState('');
 
   const canvasRef = useRef(null);
   const [gameScore, setGameScore] = useState(0);
+
+  useEffect(() => { sheetZoomRef.current = sheetZoom; }, [sheetZoom]);
+  useEffect(() => { sheetPanRef.current = sheetPan; }, [sheetPan]);
+  useEffect(() => { inspectZoomRef.current = inspectZoom; }, [inspectZoom]);
+  useEffect(() => { inspectPanRef.current = inspectPan; }, [inspectPan]);
 
   useEffect(() => {
     // Silent wake-up ping to prevent Render cold starts
@@ -114,14 +206,196 @@ export function FileUpload() {
     document.body.appendChild(script);
   }, [API_BASE]);
 
+  // Reset modal helpers when opening/closing modal
+  const openSliceModal = (fileItem) => {
+    setActiveModalFile(fileItem);
+    setModalInvertPreview(invertColors);
+    setLastClickedPageIdx(null);
+    setInspectPageIdx(null);
+    setInspectHighResUrl(null);
+  };
+
+  const closeSliceModal = () => {
+    setInspectPageIdx(null);
+    setInspectHighResUrl(null);
+    setActiveModalFile(null);
+    setLastClickedPageIdx(null);
+    if (activePdfDocRef.current.pdf) {
+      try { activePdfDocRef.current.pdf.destroy(); } catch {}
+      activePdfDocRef.current = { fileId: null, pdf: null };
+    }
+  };
+
+  // Render high-res page on demand when inspecting a slide in the Slice Modal
   useEffect(() => {
-    if (!activeModalFile) return;
+    if (inspectPageIdx === null || !activeModalFile || !window.pdfjsLib) return;
+    let cancelled = false;
+    setInspectLoading(true);
+    setInspectZoom(1);
+    setInspectPan({ x: 0, y: 0 });
+
+    const loadHighResPage = async () => {
+      try {
+        let pdf = activePdfDocRef.current.fileId === activeModalFile.id ? activePdfDocRef.current.pdf : null;
+        if (!pdf) {
+          if (activePdfDocRef.current.pdf) {
+            try { activePdfDocRef.current.pdf.destroy(); } catch {}
+          }
+          const arrayBuffer = await activeModalFile.file.arrayBuffer();
+          pdf = await window.pdfjsLib.getDocument(new Uint8Array(arrayBuffer)).promise;
+          if (cancelled) {
+            try { pdf.destroy(); } catch {}
+            return;
+          }
+          activePdfDocRef.current = { fileId: activeModalFile.id, pdf };
+        }
+
+        const page = await pdf.getPage(inspectPageIdx + 1);
+        const viewport = page.getViewport({ scale: 2.0 });
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        canvas.width = 0;
+        canvas.height = 0;
+
+        if (!cancelled) {
+          setInspectHighResUrl(dataUrl);
+          setInspectLoading(false);
+        }
+      } catch (err) {
+        console.error('Error rendering high-res slide preview:', err);
+        if (!cancelled) setInspectLoading(false);
+      }
+    };
+
+    loadHighResPage();
+    return () => { cancelled = true; };
+  }, [inspectPageIdx, activeModalFile]);
+
+  // Cursor-anchored mouse-wheel zoom for Slide Inspector Lightbox
+  useEffect(() => {
+    const el = inspectViewportRef.current;
+    if (!el || inspectPageIdx === null) return;
+
+    const handleWheel = (e) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left - rect.width / 2;
+      const cy = e.clientY - rect.top - rect.height / 2;
+
+      const prevZoom = inspectZoomRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = clamp(prevZoom * factor, 0.75, 5);
+      if (Math.abs(nextZoom - prevZoom) < 0.001) return;
+
+      const prevPan = inspectPanRef.current;
+      const ratio = nextZoom / prevZoom;
+      const nextX = cx - (cx - prevPan.x) * ratio;
+      const nextY = cy - (cy - prevPan.y) * ratio;
+
+      setInspectZoom(nextZoom);
+      setInspectPan(nextZoom <= 1.01 ? { x: 0, y: 0 } : { x: nextX, y: nextY });
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [inspectPageIdx]);
+
+  // Cursor-anchored mouse-wheel zoom for Expanded Sheet Preview Lightbox
+  useEffect(() => {
+    const el = sheetViewportRef.current;
+    if (!el || !showSheetLightbox) return;
+
+    const handleWheel = (e) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left - rect.width / 2;
+      const cy = e.clientY - rect.top - rect.height / 2;
+
+      const prevZoom = sheetZoomRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = clamp(prevZoom * factor, 0.75, 4);
+      if (Math.abs(nextZoom - prevZoom) < 0.001) return;
+
+      const prevPan = sheetPanRef.current;
+      const ratio = nextZoom / prevZoom;
+      const nextX = cx - (cx - prevPan.x) * ratio;
+      const nextY = cy - (cy - prevPan.y) * ratio;
+
+      setSheetZoom(nextZoom);
+      setSheetPan(nextZoom <= 1.01 ? { x: 0, y: 0 } : { x: nextX, y: nextY });
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [showSheetLightbox]);
+
+  // Layered keyboard shortcuts (Inspector -> Sheet Lightbox -> Slice Modal)
+  useEffect(() => {
+    if (!activeModalFile && !showSheetLightbox) return;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') setActiveModalFile(null);
+      if (inspectPageIdx !== null && activeModalFile) {
+        const total = (pageMaps[activeModalFile.id] || []).length;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setInspectPageIdx(null);
+          setInspectHighResUrl(null);
+        } else if (e.key === 'ArrowRight' && inspectPageIdx < total - 1) {
+          e.preventDefault();
+          setInspectPageIdx(p => p + 1);
+        } else if (e.key === 'ArrowLeft' && inspectPageIdx > 0) {
+          e.preventDefault();
+          setInspectPageIdx(p => p - 1);
+        } else if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          setInspectZoom(z => clamp(z * 1.25, 0.75, 5));
+        } else if (e.key === '-') {
+          e.preventDefault();
+          setInspectZoom(z => {
+            const nz = clamp(z / 1.25, 0.75, 5);
+            if (nz <= 1.01) setInspectPan({ x: 0, y: 0 });
+            return nz;
+          });
+        } else if (e.key === '0') {
+          e.preventDefault();
+          setInspectZoom(1);
+          setInspectPan({ x: 0, y: 0 });
+        }
+        return;
+      }
+
+      if (showSheetLightbox) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setShowSheetLightbox(false);
+        } else if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          setSheetZoom(z => clamp(z * 1.25, 0.75, 4));
+        } else if (e.key === '-') {
+          e.preventDefault();
+          setSheetZoom(z => {
+            const nz = clamp(z / 1.25, 0.75, 4);
+            if (nz <= 1.01) setSheetPan({ x: 0, y: 0 });
+            return nz;
+          });
+        } else if (e.key === '0') {
+          e.preventDefault();
+          setSheetZoom(1);
+          setSheetPan({ x: 0, y: 0 });
+        }
+        return;
+      }
+
+      if (activeModalFile && e.key === 'Escape') {
+        closeSliceModal();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModalFile]);
+  }, [activeModalFile, inspectPageIdx, showSheetLightbox, pageMaps]);
 
   useEffect(() => {
     if (!isGlobalProcessing || !canvasRef.current) return;
@@ -250,7 +524,7 @@ export function FileUpload() {
         const pagesArray = [];
         for (let i = 1; i <= totalPages; i++) {
           const page = await pdf.getPage(i);
-          const viewport = page.getViewport({ scale: 0.3 });
+          const viewport = page.getViewport({ scale: 0.35 });
           if (i === 1) {
             setFileAspects(prev => ({ ...prev, [id]: { w: viewport.width, h: viewport.height } }));
           }
@@ -259,11 +533,12 @@ export function FileUpload() {
           canvas.height = viewport.height;
           canvas.width = viewport.width;
           await page.render({ canvasContext: context, viewport: viewport }).promise;
-          const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
           canvas.width = 0;
           canvas.height = 0;
           pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep: true });
         }
+        try { pdf.destroy(); } catch {}
         setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
       };
       fileReader.readAsArrayBuffer(fileObj);
@@ -284,6 +559,33 @@ export function FileUpload() {
   const { getRootProps, getInputProps } = useDropzone({
     onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
   });
+
+  const applyPrintPreset = (preset) => {
+    if (isGlobalProcessing) return;
+    const s = preset.settings;
+    setNUp(s.nUp);
+    setOrientation(s.orientation);
+    setGridLayout(s.gridLayout);
+    setGutterMargin(s.gutterMargin);
+    setPageMargin(s.pageMargin);
+    setSlideGap(s.slideGap);
+    setShowOutline(s.showOutline);
+    setInvertColors(s.invertColors);
+  };
+
+  const activePresetId = useMemo(() => {
+    const match = PRINT_PRESETS.find(({ settings: s }) => (
+      nUp === s.nUp &&
+      orientation === s.orientation &&
+      gridLayout === s.gridLayout &&
+      gutterMargin === s.gutterMargin &&
+      pageMargin === s.pageMargin &&
+      slideGap === s.slideGap &&
+      showOutline === s.showOutline &&
+      invertColors === s.invertColors
+    ));
+    return match ? match.id : null;
+  }, [nUp, orientation, gridLayout, gutterMargin, pageMargin, slideGap, showOutline, invertColors]);
 
   const startRenaming = (fileItem) => {
     setEditingFileId(fileItem.id);
@@ -310,19 +612,21 @@ export function FileUpload() {
 
   const removeFile = (id) => {
     if (editingFileId === id) cancelRename();
+    if (activeModalFile?.id === id) closeSliceModal();
     setFiles(prev => prev.filter(f => f.id !== id));
     setPageMaps(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
     setFileAspects(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
   };
 
   const handleClearQueue = () => {
+    closeSliceModal();
+    setShowSheetLightbox(false);
     setFiles([]);
     setPageMaps({});
     setFileAspects({});
     setMergedFilename('');
     setEditingFileId(null);
     setEditingName('');
-    setActiveModalFile(null);
   };
 
   const moveFile = (index, direction) => {
@@ -334,12 +638,34 @@ export function FileUpload() {
     });
   };
 
-  const togglePageSelection = (fileId, pageIndex) => {
+  const reorderFile = (fromIdx, toIdx) => {
+    if (fromIdx === null || toIdx === null || fromIdx === toIdx) return;
+    setFiles(prev => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const togglePageSelection = (fileId, pageIndex, shiftKey = false) => {
     setPageMaps(prev => {
       const currentPages = prev[fileId] ? [...prev[fileId]] : [];
-      currentPages[pageIndex] = { ...currentPages[pageIndex], keep: !currentPages[pageIndex].keep };
+      if (!currentPages[pageIndex]) return prev;
+
+      if (shiftKey && lastClickedPageIdx !== null && lastClickedPageIdx !== pageIndex && currentPages[lastClickedPageIdx]) {
+        const targetKeep = !currentPages[pageIndex].keep;
+        const start = Math.min(lastClickedPageIdx, pageIndex);
+        const end = Math.max(lastClickedPageIdx, pageIndex);
+        for (let i = start; i <= end; i++) {
+          currentPages[i] = { ...currentPages[i], keep: targetKeep };
+        }
+      } else {
+        currentPages[pageIndex] = { ...currentPages[pageIndex], keep: !currentPages[pageIndex].keep };
+      }
       return { ...prev, [fileId]: currentPages };
     });
+    setLastClickedPageIdx(pageIndex);
   };
 
   const applyRangeSplit = () => {
@@ -361,6 +687,38 @@ export function FileUpload() {
     setPageMaps(prev => {
       const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
       return { ...prev, [activeModalFile.id]: currentPages.map(page => ({ ...page, keep: true })) };
+    });
+  };
+
+  const skipCoverPage = () => {
+    if (!activeModalFile) return;
+    setPageMaps(prev => {
+      const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      if (currentPages.length === 0) return prev;
+      currentPages[0] = { ...currentPages[0], keep: !currentPages[0].keep };
+      return { ...prev, [activeModalFile.id]: currentPages };
+    });
+  };
+
+  const invertPageSelection = () => {
+    if (!activeModalFile) return;
+    setPageMaps(prev => {
+      const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      return { ...prev, [activeModalFile.id]: currentPages.map(page => ({ ...page, keep: !page.keep })) };
+    });
+  };
+
+  const keepOddOrEven = (mode) => {
+    if (!activeModalFile) return;
+    setPageMaps(prev => {
+      const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      return {
+        ...prev,
+        [activeModalFile.id]: currentPages.map(page => ({
+          ...page,
+          keep: mode === 'odd' ? page.displayNum % 2 === 1 : page.displayNum % 2 === 0
+        }))
+      };
     });
   };
 
@@ -386,7 +744,6 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
-    formData.append('whiten_bg', whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -447,7 +804,6 @@ export function FileUpload() {
     formData.append('grid_layout', gridLayout);
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
-    formData.append('whiten_bg', whitenBg);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -520,11 +876,36 @@ export function FileUpload() {
   const [previewRows, previewCols] = resolveGridDimensions(
     nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, activeAspect.w, activeAspect.h
   );
-  const previewScale = 110 / Math.max(sheetW, sheetH);
+  const previewScale = 124 / Math.max(sheetW, sheetH);
   const previewWidthPx = Math.round(sheetW * previewScale);
   const previewHeightPx = Math.round(sheetH * previewScale);
   const previewMarginPx = Math.max(2, Math.round(pageMargin / 4));
   const previewGapPx = Math.round(slideGap / 3);
+
+  // Larger sheet dimensions for the Expanded Sheet Preview Lightbox
+  const largeScale = 520 / Math.max(sheetW, sheetH);
+  const largeWidthPx = Math.round(sheetW * largeScale);
+  const largeHeightPx = Math.round(sheetH * largeScale);
+  const largeMarginPx = Math.max(4, Math.round(pageMargin * largeScale));
+  const largeGapPx = Math.round(slideGap * largeScale);
+  const largeGutterPx = Math.round(36 * largeScale);
+
+  // Collect real kept slide thumbnails for the first printed sheet preview
+  const previewSlides = useMemo(() => {
+    const collected = [];
+    const sourceFiles = isMerging ? files : files.slice(0, 1);
+    for (const f of sourceFiles) {
+      const pages = pageMaps[f.id];
+      if (!pages) continue;
+      for (const p of pages) {
+        if (p.keep) {
+          collected.push(p);
+          if (collected.length >= nUp) return collected;
+        }
+      }
+    }
+    return collected;
+  }, [files, pageMaps, nUp, isMerging]);
 
   const totalKeptPages = files.reduce((sum, f) => {
     const pages = pageMaps[f.id];
@@ -532,9 +913,120 @@ export function FileUpload() {
     return sum + pages.filter(p => p.keep).length;
   }, 0);
   const estimatedSheets = totalKeptPages > 0 ? Math.ceil(totalKeptPages / nUp) : 0;
+  const paperSavedPct = totalKeptPages > 0 && totalKeptPages > estimatedSheets
+    ? Math.round(((totalKeptPages - estimatedSheets) / totalKeptPages) * 100)
+    : 0;
+
+  const currentModalPages = activeModalFile ? (pageMaps[activeModalFile.id] || []) : [];
+  const inspectedPage = inspectPageIdx !== null ? currentModalPages[inspectPageIdx] : null;
+  const isCoverKept = currentModalPages.length > 0 ? currentModalPages[0].keep : true;
+
+  // Pointer drag handlers for Inspector Lightbox
+  const handleInspectPointerDown = (e) => {
+    if (inspectZoom <= 1.01) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    inspectDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: inspectPan.x,
+      origY: inspectPan.y
+    };
+  };
+
+  const handleInspectPointerMove = (e) => {
+    if (!inspectDragRef.current.active) return;
+    setInspectPan({
+      x: inspectDragRef.current.origX + (e.clientX - inspectDragRef.current.startX),
+      y: inspectDragRef.current.origY + (e.clientY - inspectDragRef.current.startY)
+    });
+  };
+
+  const handleInspectPointerUp = () => {
+    inspectDragRef.current.active = false;
+  };
+
+  const handleInspectTouchStart = (e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      inspectPinchRef.current = {
+        active: true,
+        startDist: Math.hypot(dx, dy) || 1,
+        startZoom: inspectZoomRef.current
+      };
+    }
+  };
+
+  const handleInspectTouchMove = (e) => {
+    if (inspectPinchRef.current.active && e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nextZoom = clamp(inspectPinchRef.current.startZoom * (dist / inspectPinchRef.current.startDist), 0.75, 5);
+      setInspectZoom(nextZoom);
+      if (nextZoom <= 1.01) setInspectPan({ x: 0, y: 0 });
+    }
+  };
+
+  const handleInspectTouchEnd = (e) => {
+    if (e.touches.length < 2) inspectPinchRef.current.active = false;
+  };
+
+  // Pointer drag handlers for Expanded Sheet Lightbox
+  const handleSheetPointerDown = (e) => {
+    if (sheetZoom <= 1.01) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    sheetDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: sheetPan.x,
+      origY: sheetPan.y
+    };
+  };
+
+  const handleSheetPointerMove = (e) => {
+    if (!sheetDragRef.current.active) return;
+    setSheetPan({
+      x: sheetDragRef.current.origX + (e.clientX - sheetDragRef.current.startX),
+      y: sheetDragRef.current.origY + (e.clientY - sheetDragRef.current.startY)
+    });
+  };
+
+  const handleSheetPointerUp = () => {
+    sheetDragRef.current.active = false;
+  };
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-8 px-4">
+      {/* 1-Tap Student Print Presets */}
+      <div className="mb-4 flex items-center gap-2 overflow-x-auto pb-1">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex items-center gap-1 flex-shrink-0">
+          <Sparkles className="w-3.5 h-3.5 text-blue-500" />
+          Quick Presets:
+        </span>
+        {PRINT_PRESETS.map(preset => {
+          const isActive = activePresetId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              title={preset.hint}
+              disabled={isGlobalProcessing}
+              onClick={() => applyPrintPreset(preset)}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap transition-all disabled:opacity-50 ${
+                isActive
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                  : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400'
+              }`}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Row 1: Core Print Controls */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
         <div>
@@ -584,25 +1076,13 @@ export function FileUpload() {
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Color Processing</label>
-          <div className="space-y-1.5">
-            <div
-              onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
-              className={`w-full flex items-center justify-between px-3 py-1.5 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
-            >
-              <span className="text-xs font-semibold text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
-              <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
-                {invertColors && <div className="w-1.5 h-1.5 rounded-full bg-blue-600" />}
-              </div>
-            </div>
-            <div
-              onClick={() => !isGlobalProcessing && setWhitenBg(!whitenBg)}
-              title="Removes gray/tinted slide backgrounds to pure white to save printer ink (instant vector pass)"
-              className={`w-full flex items-center justify-between px-3 py-1.5 border rounded-lg cursor-pointer transition-all ${whitenBg ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
-            >
-              <span className="text-xs font-semibold text-gray-900 dark:text-white select-none">Pure White BG</span>
-              <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center ${whitenBg ? 'border-emerald-600' : 'border-gray-400'}`}>
-                {whitenBg && <div className="w-1.5 h-1.5 rounded-full bg-emerald-600" />}
-              </div>
+          <div
+            onClick={() => !isGlobalProcessing && setInvertColors(!invertColors)}
+            className={`w-full flex items-center justify-between px-3 py-2 border rounded-lg cursor-pointer transition-all ${invertColors ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900'}`}
+          >
+            <span className="text-sm font-medium text-gray-900 dark:text-white select-none">{invertColors ? "Dark ➔ Light" : "Original Colors"}</span>
+            <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${invertColors ? 'border-blue-600' : 'border-gray-400'}`}>
+              {invertColors && <div className="w-2 h-2 rounded-full bg-blue-600" />}
             </div>
           </div>
         </div>
@@ -701,69 +1181,106 @@ export function FileUpload() {
       <div className="mb-6 p-4 bg-slate-50 dark:bg-slate-900/40 rounded-xl border border-gray-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="min-w-0 text-center sm:text-left">
-            <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center justify-center sm:justify-start gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
-            </h4>
-            <p className="text-[11px] text-gray-400 mt-0.5">
+            <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+              <h4 className="text-xs font-black uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-blue-500" />Live Print Sheet Preview
+              </h4>
+              {invertColors && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                  Ink Saver ON
+                </span>
+              )}
+              {previewSlides.length > 0 && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">
+                  Real Slide Preview
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-gray-400 mt-1">
               <span className="font-bold text-gray-600 dark:text-slate-300">{selectedPaper.label}</span> ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · <span className="font-bold text-blue-500">{nUp}-Up</span>
               {hasGridFlip && ` (${previewCols}×${previewRows}${gridLayout === 'auto' ? ' Auto-Fit' : ''})`}
               {` · ${pageMargin}pt margin`}
               {nUp > 1 && ` · ${slideGap}pt gap`}
               {gutterMargin !== 'none' && ` · ${gutterMargin === 'left' ? 'Left' : 'Alternating'} spiral`}
-              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}{whitenBg && ' · Pure White BG'}
+              {showOutline ? ` · Outline (${outlineColor.toUpperCase()})` : ' · No outline'}
             </p>
             {totalKeptPages > 0 && (
               <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                 {totalKeptPages} page{totalKeptPages === 1 ? '' : 's'} ➔ {estimatedSheets} print sheet{estimatedSheets === 1 ? '' : 's'}
-                {totalKeptPages > estimatedSheets && ` (saves ${totalKeptPages - estimatedSheets} sheets!)`}
+                {totalKeptPages > estimatedSheets && ` (saves ${totalKeptPages - estimatedSheets} sheets · ${paperSavedPct}% less paper)`}
               </p>
             )}
-            {hasGridFlip && (
-              <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
-                <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('auto')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'auto'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  Auto (Best Fit)
-                </button>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('vertical')}
-                  title={`${baseCols} across × ${baseRows} down`}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'vertical'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  {baseCols} × {baseRows}
-                </button>
-                <button
-                  type="button"
-                  disabled={isGlobalProcessing}
-                  onClick={() => setGridLayout('horizontal')}
-                  title={`${baseRows} across × ${baseCols} down`}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
-                    gridLayout === 'horizontal'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
-                  }`}
-                >
-                  {baseRows} × {baseCols}
-                </button>
-              </div>
-            )}
+            <div className="mt-2.5 flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
+              {hasGridFlip && (
+                <>
+                  <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">Grid:</span>
+                  <button
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setGridLayout('auto')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                      gridLayout === 'auto'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                    }`}
+                  >
+                    Auto (Best Fit)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setGridLayout('vertical')}
+                    title={`${baseCols} across × ${baseRows} down`}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                      gridLayout === 'vertical'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                    }`}
+                  >
+                    {baseCols} × {baseRows}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGlobalProcessing}
+                    onClick={() => setGridLayout('horizontal')}
+                    title={`${baseRows} across × ${baseCols} down`}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-all disabled:opacity-50 ${
+                      gridLayout === 'horizontal'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                    }`}
+                  >
+                    {baseRows} × {baseCols}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={isGlobalProcessing}
+                onClick={() => {
+                  setSheetZoom(1);
+                  setSheetPan({ x: 0, y: 0 });
+                  setShowSheetLightbox(true);
+                }}
+                className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-all flex items-center gap-1 disabled:opacity-50"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>Inspect Sheet</span>
+              </button>
+            </div>
           </div>
-          <div
-            className="flex-shrink-0 bg-white dark:bg-slate-950 border border-gray-300 dark:border-slate-700 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden"
+
+          {/* Clickable Sheet Miniature */}
+          <button
+            type="button"
+            disabled={isGlobalProcessing}
+            onClick={() => {
+              setSheetZoom(1);
+              setSheetPan({ x: 0, y: 0 });
+              setShowSheetLightbox(true);
+            }}
+            title="Click to inspect full print sheet"
+            className="group flex-shrink-0 bg-white border border-gray-300 dark:border-slate-600 shadow-md rounded transition-all duration-200 flex items-center justify-center relative overflow-hidden hover:ring-2 hover:ring-blue-500 cursor-zoom-in"
             style={{
               width: `${previewWidthPx}px`,
               height: `${previewHeightPx}px`,
@@ -774,8 +1291,8 @@ export function FileUpload() {
             }}
           >
             {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
-              <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 dark:border-slate-800 flex flex-col justify-around py-1">
-                {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 dark:bg-slate-700 mx-auto" />)}
+              <div className="absolute left-1 top-0 bottom-0 w-1.5 border-r border-dashed border-gray-300 flex flex-col justify-around py-1">
+                {[...Array(6)].map((_, i) => <div key={i} className="w-1 h-1 rounded-full bg-gray-300 mx-auto" />)}
               </div>
             )}
             <div
@@ -786,19 +1303,36 @@ export function FileUpload() {
                 gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
               }}
             >
-              {[...Array(nUp)].map((_, idx) => (
-                <div
-                  key={idx}
-                  className="bg-blue-500/15 dark:bg-blue-500/10 rounded-[2px] flex items-center justify-center relative"
-                  style={{
-                    border: showOutline ? `1.5px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
-                  }}
-                >
-                  <span className="text-[8px] font-black text-blue-600/70 dark:text-blue-400/70">{idx + 1}</span>
-                </div>
-              ))}
+              {[...Array(nUp)].map((_, idx) => {
+                const realSlide = previewSlides[idx];
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-[2px] flex items-center justify-center relative overflow-hidden ${realSlide ? 'bg-white' : 'bg-blue-500/15'}`}
+                    style={{
+                      border: showOutline ? `1px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
+                    }}
+                  >
+                    {realSlide ? (
+                      <img
+                        src={realSlide.thumbnail}
+                        alt={`Slide ${realSlide.displayNum}`}
+                        className="w-full h-full object-contain pointer-events-none"
+                        style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                      />
+                    ) : (
+                      <span className="text-[8px] font-black text-blue-600/70">{idx + 1}</span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          </div>
+            <div className="absolute inset-0 bg-blue-600/0 group-hover:bg-blue-600/10 transition-colors flex items-center justify-center">
+              <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-gray-900/80 text-white p-1 rounded-full shadow">
+                <ZoomIn className="w-3.5 h-3.5" />
+              </div>
+            </div>
+          </button>
         </div>
       </div>
 
@@ -819,9 +1353,12 @@ export function FileUpload() {
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm transition-colors">
           {files.length > 1 && (
             <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-100 dark:border-blue-800/50 space-y-2.5">
-              <div className="flex items-center">
-                <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
-                <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center">
+                  <input type="checkbox" id="mergeToggle" checked={isMerging} onChange={(e) => setIsMerging(e.target.checked)} disabled={isGlobalProcessing} className="w-4 h-4 text-blue-600 rounded cursor-pointer" />
+                  <label htmlFor="mergeToggle" className="ml-3 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer flex items-center"><Layers className="w-4 h-4 mr-2" />Merge all into a single PDF</label>
+                </div>
+                <span className="text-[11px] text-gray-500 dark:text-gray-400">Drag rows to reorder</span>
               </div>
               {isMerging && (
                 <div className="flex items-center gap-2 pl-7">
@@ -848,11 +1385,44 @@ export function FileUpload() {
               const excludedCount = pagesData.filter(p => !p.keep).length;
               const isEditingThis = editingFileId === f.id;
               const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
+              const canDrag = files.length > 1 && !isGlobalProcessing && f.status !== 'processing' && !isEditingThis;
+              const isDragTarget = dragOverFileIdx === index && draggedFileIdx !== null && draggedFileIdx !== index;
 
               return (
-                <div key={f.id} className="p-3 border rounded-lg border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30 transition-colors">
+                <div
+                  key={f.id}
+                  draggable={canDrag}
+                  onDragStart={() => { if (canDrag) setDraggedFileIdx(index); }}
+                  onDragOver={(e) => {
+                    if (draggedFileIdx === null) return;
+                    e.preventDefault();
+                    if (dragOverFileIdx !== index) setDragOverFileIdx(index);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    reorderFile(draggedFileIdx, index);
+                    setDraggedFileIdx(null);
+                    setDragOverFileIdx(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedFileIdx(null);
+                    setDragOverFileIdx(null);
+                  }}
+                  className={`p-3 border rounded-lg transition-all ${
+                    isDragTarget
+                      ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/50 dark:bg-blue-900/20'
+                      : draggedFileIdx === index
+                        ? 'opacity-50 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/30'
+                        : 'border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30'
+                  }`}
+                >
                   <div className="flex justify-between items-center mb-2 gap-2">
-                    <div className="flex items-center space-x-3 overflow-hidden flex-1 min-w-0">
+                    <div className="flex items-center space-x-2.5 overflow-hidden flex-1 min-w-0">
+                      {files.length > 1 && (
+                        <GripVertical
+                          className={`w-4 h-4 flex-shrink-0 text-gray-400 ${canDrag ? 'cursor-grab active:cursor-grabbing hover:text-blue-500' : 'opacity-30'}`}
+                        />
+                      )}
                       <FileText className={`w-5 h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
                       <div className="flex flex-col min-w-0 flex-1">
                         {isEditingThis ? (
@@ -909,7 +1479,7 @@ export function FileUpload() {
                           {!isEditingThis && (
                             <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
                           )}
-                          <button onClick={() => setActiveModalFile(f)} title="Slice Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
+                          <button onClick={() => openSliceModal(f)} title="Slice & Inspect Pages" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
                           <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-5 h-5" /></button>
                           <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-5 h-5" /></button>
                           <div className="w-px h-5 bg-gray-300 dark:bg-gray-700 mx-1"></div>
@@ -957,6 +1527,7 @@ export function FileUpload() {
         </div>
       )}
 
+      {/* Exam Rage Mini-Game Overlay while Render Processes */}
       {isGlobalProcessing && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none">
           <div className="w-full max-w-xl bg-slate-900/40 border border-slate-800 rounded-2xl shadow-2xl p-6 flex flex-col items-center backdrop-blur-sm">
@@ -973,50 +1544,289 @@ export function FileUpload() {
         </div>
       )}
 
+      {/* Expanded Live Print Sheet Preview Lightbox */}
+      {showSheetLightbox && (
+        <div
+          onClick={() => setShowSheetLightbox(false)}
+          className="fixed inset-0 z-[65] bg-slate-950/85 backdrop-blur-md flex flex-col p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 pb-3 text-white"
+          >
+            <div className="flex items-center gap-2">
+              <Zap className="w-4 h-4 text-blue-400" />
+              <span className="text-sm font-bold">
+                Sheet 1 Preview · {selectedPaper.label} ({isLandscapePreview ? 'Landscape' : 'Portrait'}) · {nUp}-Up
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setInvertColors(!invertColors)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  invertColors ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                }`}
+              >
+                {invertColors ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                <span>{invertColors ? 'Dark ➔ Light ON' : 'Original Colors'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheetZoom(z => {
+                  const nz = clamp(z / 1.25, 0.75, 4);
+                  if (nz <= 1.01) setSheetPan({ x: 0, y: 0 });
+                  return nz;
+                })}
+                title="Zoom out"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-bold text-slate-300 w-12 text-center">{Math.round(sheetZoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setSheetZoom(z => clamp(z * 1.25, 0.75, 4))}
+                title="Zoom in"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => { setSheetZoom(1); setSheetPan({ x: 0, y: 0 }); }}
+                title="Reset zoom"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSheetLightbox(false)}
+                className="ml-1 px-3 py-1.5 rounded-lg bg-white text-gray-900 font-bold text-xs hover:bg-gray-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={sheetViewportRef}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={handleSheetPointerDown}
+            onPointerMove={handleSheetPointerMove}
+            onPointerUp={handleSheetPointerUp}
+            onPointerCancel={handleSheetPointerUp}
+            onDoubleClick={() => {
+              if (sheetZoom > 1.05) {
+                setSheetZoom(1);
+                setSheetPan({ x: 0, y: 0 });
+              } else {
+                setSheetZoom(2);
+              }
+            }}
+            className={`flex-1 w-full max-w-5xl mx-auto rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden flex items-center justify-center relative select-none touch-none ${
+              sheetZoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
+            }`}
+          >
+            <div
+              style={{
+                transform: `translate(${sheetPan.x}px, ${sheetPan.y}px) scale(${sheetZoom})`,
+                transformOrigin: 'center center'
+              }}
+              className="transition-transform duration-75"
+            >
+              <div
+                className="bg-white shadow-2xl rounded-sm relative overflow-hidden flex items-center justify-center"
+                style={{
+                  width: `${largeWidthPx}px`,
+                  height: `${largeHeightPx}px`,
+                  paddingTop: `${largeMarginPx}px`,
+                  paddingBottom: `${largeMarginPx}px`,
+                  paddingRight: `${largeMarginPx}px`,
+                  paddingLeft: gutterMargin === 'left' || gutterMargin === 'alternating'
+                    ? `${largeMarginPx + largeGutterPx}px`
+                    : `${largeMarginPx}px`
+                }}
+              >
+                {(gutterMargin === 'left' || gutterMargin === 'alternating') && (
+                  <div
+                    className="absolute left-0 top-0 bottom-0 border-r border-dashed border-gray-300 bg-gray-50/70 flex flex-col justify-around py-3 items-center"
+                    style={{ width: `${largeGutterPx}px` }}
+                  >
+                    {[...Array(10)].map((_, i) => (
+                      <div key={i} className="w-2 h-2 rounded-full bg-gray-300" />
+                    ))}
+                  </div>
+                )}
+                <div
+                  className="w-full h-full grid"
+                  style={{
+                    gap: nUp === 1 ? '0px' : `${largeGapPx}px`,
+                    gridTemplateColumns: `repeat(${previewCols}, minmax(0, 1fr))`,
+                    gridTemplateRows: `repeat(${previewRows}, minmax(0, 1fr))`
+                  }}
+                >
+                  {[...Array(nUp)].map((_, idx) => {
+                    const realSlide = previewSlides[idx];
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex items-center justify-center relative overflow-hidden ${realSlide ? 'bg-white' : 'bg-blue-50'}`}
+                        style={{
+                          border: showOutline ? `1.5px solid ${outlineColor}` : '1px dashed rgba(148, 163, 184, 0.4)'
+                        }}
+                      >
+                        {realSlide ? (
+                          <img
+                            src={realSlide.thumbnail}
+                            alt={`Slide ${realSlide.displayNum}`}
+                            className="w-full h-full object-contain pointer-events-none"
+                            style={{ filter: invertColors ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                          />
+                        ) : (
+                          <span className="text-sm font-black text-blue-500/60">Slide {idx + 1}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {watermark && (
+                  <div className="absolute bottom-1 right-2 text-[8px] font-semibold text-gray-400 pointer-events-none">
+                    {watermark}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/80 text-[11px] text-slate-300 pointer-events-none">
+              Scroll to zoom at cursor · Drag to pan · Double-click to toggle 200%
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Page Slicing & Slide Inspection Modal */}
       {activeModalFile && pageMaps[activeModalFile.id] && (
         <div
-          onClick={() => setActiveModalFile(null)}
+          onClick={closeSliceModal}
           className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150"
           >
-            <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gray-50 dark:bg-gray-900/50">
-              <div className="min-w-0">
-                <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Keeping <span className="font-semibold text-blue-600">{pageMaps[activeModalFile.id].filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{pageMaps[activeModalFile.id].filter(p => !p.keep).length}</span> pages</p>
+            <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col gap-3 bg-gray-50 dark:bg-gray-900/50">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                    Keeping <span className="font-semibold text-blue-600">{currentModalPages.filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{currentModalPages.filter(p => !p.keep).length}</span> pages · <span className="text-gray-400">Shift+Click for range</span>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
+                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice Chapter:</span></div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    placeholder="From"
+                    value={splitStart}
+                    onChange={(e) => setSplitStart(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    placeholder="To"
+                    value={splitEnd}
+                    onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                  />
+                  <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
+                  <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
+                </div>
+                <button onClick={closeSliceModal} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
               </div>
-              <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
-                <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice Chapter:</span></div>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  placeholder="From"
-                  value={splitStart}
-                  onChange={(e) => setSplitStart(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
-                />
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  placeholder="To"
-                  value={splitEnd}
-                  onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
-                />
-                <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range Only</button>
-                <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
+
+              {/* Quick Student Slicing Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-800/70">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={skipCoverPage}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+                      !isCoverKept
+                        ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
+                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                    }`}
+                  >
+                    {isCoverKept ? 'Skip Cover (P1)' : 'Restore Cover (P1)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={invertPageSelection}
+                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                  >
+                    Invert Selection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => keepOddOrEven('odd')}
+                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                  >
+                    Keep Odd
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => keepOddOrEven('even')}
+                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                  >
+                    Keep Even
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalInvertPreview(!modalInvertPreview)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+                    modalInvertPreview
+                      ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                  }`}
+                >
+                  {modalInvertPreview ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                  <span>{modalInvertPreview ? 'Preview: Dark ➔ Light' : 'Preview: Original'}</span>
+                </button>
               </div>
-              <button onClick={() => setActiveModalFile(null)} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply Layout &amp; Close</button>
             </div>
+
             <div className="flex-1 overflow-y-auto p-6 bg-gray-100/50 dark:bg-gray-900/20">
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
-                {pageMaps[activeModalFile.id].map((page, pIdx) => (
-                  <div key={pIdx} onClick={() => togglePageSelection(activeModalFile.id, pIdx)} className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:scale-102 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}>
-                    <div className="aspect-[3/4] flex items-center justify-center p-2 bg-gray-50 dark:bg-gray-900/50"><img src={page.thumbnail} alt={`Page ${page.displayNum}`} className="max-h-full max-w-full object-contain pointer-events-none" /></div>
+                {currentModalPages.map((page, pIdx) => (
+                  <div
+                    key={pIdx}
+                    onClick={(e) => togglePageSelection(activeModalFile.id, pIdx, e.shiftKey)}
+                    className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}
+                  >
+                    <button
+                      type="button"
+                      title="Inspect full slide"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectPageIdx(pIdx);
+                      }}
+                      className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-gray-900/75 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-blue-600 transition-all shadow"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="aspect-[3/4] flex items-center justify-center p-2 bg-gray-50 dark:bg-gray-900/50">
+                      <img
+                        src={page.thumbnail}
+                        alt={`Page ${page.displayNum}`}
+                        className="max-h-full max-w-full object-contain pointer-events-none"
+                        style={{ filter: modalInvertPreview ? 'invert(1) hue-rotate(180deg)' : 'none' }}
+                      />
+                    </div>
                     <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
                       <span className="text-xs font-bold text-gray-500 dark:text-gray-400">Page {page.displayNum}</span>
                       {page.keep ? (<div className="w-4 h-4 rounded-full border border-gray-300 dark:border-gray-600 flex items-center justify-center group-hover:border-blue-500"><div className="w-2 h-2 rounded-full bg-transparent group-hover:bg-blue-500"></div></div>) : (<div className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center"><X className="w-2.5 h-2.5 text-white stroke-[4]" /></div>)}
@@ -1025,6 +1835,150 @@ export function FileUpload() {
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* High-Res Cursor-Anchored Slide Inspector Lightbox */}
+      {inspectPageIdx !== null && activeModalFile && inspectedPage && (
+        <div
+          onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); }}
+          className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex flex-col p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 pb-3 text-white"
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold">
+                Page {inspectedPage.displayNum} of {currentModalPages.length}
+              </span>
+              <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${inspectedPage.keep ? 'bg-blue-600/30 text-blue-300' : 'bg-red-600/30 text-red-300'}`}>
+                {inspectedPage.keep ? 'Keeping' : 'Deleting'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => togglePageSelection(activeModalFile.id, inspectPageIdx)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  inspectedPage.keep
+                    ? 'bg-red-600 hover:bg-red-700 text-white'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                }`}
+              >
+                {inspectedPage.keep ? 'Mark as Delete' : 'Restore Page'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalInvertPreview(!modalInvertPreview)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1"
+              >
+                {modalInvertPreview ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-blue-300" />}
+                <span>{modalInvertPreview ? 'Inverted' : 'Original'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectZoom(z => {
+                  const nz = clamp(z / 1.25, 0.75, 5);
+                  if (nz <= 1.01) setInspectPan({ x: 0, y: 0 });
+                  return nz;
+                })}
+                title="Zoom out"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-bold text-slate-300 w-12 text-center">{Math.round(inspectZoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setInspectZoom(z => clamp(z * 1.25, 0.75, 5))}
+                title="Zoom in"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => { setInspectZoom(1); setInspectPan({ x: 0, y: 0 }); }}
+                title="Reset zoom"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); }}
+                className="ml-1 px-3 py-1.5 rounded-lg bg-white text-gray-900 font-bold text-xs hover:bg-gray-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={inspectViewportRef}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={handleInspectPointerDown}
+            onPointerMove={handleInspectPointerMove}
+            onPointerUp={handleInspectPointerUp}
+            onPointerCancel={handleInspectPointerUp}
+            onTouchStart={handleInspectTouchStart}
+            onTouchMove={handleInspectTouchMove}
+            onTouchEnd={handleInspectTouchEnd}
+            onDoubleClick={() => {
+              if (inspectZoom > 1.05) {
+                setInspectZoom(1);
+                setInspectPan({ x: 0, y: 0 });
+              } else {
+                setInspectZoom(2.2);
+              }
+            }}
+            className={`flex-1 w-full max-w-6xl mx-auto rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden flex items-center justify-center relative select-none touch-none ${
+              inspectZoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
+            }`}
+          >
+            {inspectPageIdx > 0 && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setInspectPageIdx(p => p - 1); }}
+                className="absolute left-3 top-1/2 -translate-y-1/2 z-20 p-2 rounded-full bg-slate-950/80 hover:bg-blue-600 text-white shadow-lg transition-colors"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+            )}
+            {inspectPageIdx < currentModalPages.length - 1 && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setInspectPageIdx(p => p + 1); }}
+                className="absolute right-3 top-1/2 -translate-y-1/2 z-20 p-2 rounded-full bg-slate-950/80 hover:bg-blue-600 text-white shadow-lg transition-colors"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+
+            {inspectLoading && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-slate-950/85 text-xs font-bold text-blue-300 flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Rendering sharp preview...</span>
+              </div>
+            )}
+
+            <img
+              src={inspectHighResUrl || inspectedPage.thumbnail}
+              alt={`Page ${inspectedPage.displayNum}`}
+              draggable={false}
+              className="max-h-[75vh] max-w-[90%] object-contain rounded shadow-2xl pointer-events-none transition-transform duration-75"
+              style={{
+                transform: `translate(${inspectPan.x}px, ${inspectPan.y}px) scale(${inspectZoom})`,
+                transformOrigin: 'center center',
+                filter: modalInvertPreview ? 'invert(1) hue-rotate(180deg)' : 'none'
+              }}
+            />
+
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/80 text-[11px] text-slate-300 pointer-events-none">
+              Scroll to zoom at cursor · Drag to pan · ←/→ switch pages
             </div>
           </div>
         </div>
