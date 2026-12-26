@@ -112,6 +112,8 @@ def stamp_watermark(page, custom_watermark, fontsize=7.5, x_margin=12):
 def parse_page_indices(pages_str, total_pages):
     if not pages_str or not pages_str.strip():
         return list(range(total_pages))
+    if pages_str.strip().lower() == 'none':
+        return []
     indices = []
     for token in pages_str.split(','):
         token = token.strip()
