@@ -4,36 +4,44 @@ import { ChevronDown, ShieldCheck, BookOpen, HelpCircle } from 'lucide-react';
 
 const GUIDES = {
   '/': {
-    eyebrow: 'Smart Slide Printer Guide',
-    heading: 'How to invert dark lecture PDFs & save on printing',
+    eyebrow: 'Smart Note Printer Guide',
+    heading: 'How to invert dark lecture PDFs, remove ads & save up to 83% on printing',
     intro:
-      'Coaching slides from Physics Wallah, Unacademy, and YouTube lectures often use black or dark-navy backgrounds that drain printer toner and make handwritten annotations impossible. PrepPrint converts dark slides to crisp white-background A4 sheets using a pure vector pipeline.',
+      'Coaching slides from Physics Wallah, Allen, Unacademy, and YouTube lectures often use black or dark-navy backgrounds that drain printer toner and include extra intro, ad, or thank-you slides. PrepPrint converts dark slides into pure-white vector A4 print sheets, lets you slice unwanted pages or insert your own PDFs, images, and dividers between slides, and remembers your favorite setup automatically.',
     steps: [
       {
-        title: 'Upload up to 25 PDFs',
-        body: 'Drag and drop one chapter or an entire unit. Click the eye icon on any file to slice out blank title slides, ads, or pages you do not need to print.',
+        title: 'Upload PDFs or Images & Quick Clean',
+        body: 'Drop up to 25 PDFs or JPG/PNG/WebP images. Use the 1-tap Quick Clean toggles (Skip Page 1 Intro and Skip Last Thank You) to strip cover and outro slides across every coaching PDF at once, or click Divider to insert a chapter separator between files.',
       },
       {
-        title: 'Pick your N-Up grid & binding margin',
-        body: 'Choose 4, 6, or 8 slides per A4 sheet with Auto-Fit enabled and 0 pt gap to maximize slide readability. Turn on Left or Alternating Spiral Margin if you plan to bind the printout.',
+        title: 'Slice Ads & Insert Pages Between Slides (+)',
+        body: 'Tap Slice & Insert on any PDF to visually delete batch-ad or blank slides. Tap any + button between pages (or + Add PDF / Images) to splice in another PDF, handwritten photo, or lined notes page right at that spot—PDFs auto-invert with dark slides while photos and dividers keep their original colors.',
       },
       {
-        title: 'Build & download print-ready PDFs',
-        body: 'Click Invert & Build Documents. Your vector-inverted PDF downloads directly and temporary server files are deleted immediately after transfer.',
+        title: 'Pick a Quick Preset & Download',
+        body: 'Choose 4-Up Standard, 6-Up Saver, 2-Up Big Notes, 4-Up Spiral (for chapter binding), or 8-Up Cheat Sheet with Pure White Background ON, then click Invert & Build PDF. PrepPrint saves your last-used settings locally in your browser so your next visit is ready in one tap.',
       },
     ],
     faqs: [
       {
         q: 'Does inverting dark PDFs make formulas or diagrams blurry?',
-        a: 'No. PrepPrint uses a vector PDF Difference mask baked directly into the page structure rather than rasterizing pages into low-res images, so math equations, organic chemistry structures, and small text stay razor-sharp in Android, WhatsApp, and desktop PDF viewers.',
+        a: 'No. PrepPrint uses a pure vector PDF Difference mask (plus an optional Pure White Background lift) baked directly into the page structure rather than rasterizing slides into low-res images, so math equations, organic chemistry structures, and small text stay razor-sharp in Android, WhatsApp, and desktop PDF viewers.',
+      },
+      {
+        q: 'Can I remove batch ads or insert my own notes, photos, or dividers between slides?',
+        a: 'Yes. Tap Slice & Insert on any PDF to tap-to-delete unwanted slides visually. Tap any + button between pages to immediately extract and insert pages from another PDF, JPG, PNG, or WebP photo—or create a custom Chapter Divider or Lined Notes page matching your PDF size. Everything splices locally in your browser.',
       },
       {
         q: 'How many print sheets does 4-Up or 6-Up actually save?',
-        a: 'A 48-page lecture PDF prints on 48 single sheets normally, but drops to 12 sheets at 4-Up (75% paper saved) or just 8 sheets at 6-Up (83% paper saved).',
+        a: 'A 48-page lecture PDF prints on 48 single sheets normally, but drops to 12 sheets at 4-Up Standard (75% paper saved) or just 8 sheets at 6-Up Saver (83% paper saved)—and keeping spiral margin OFF on everyday presets gives you maximum readable slide size.',
+      },
+      {
+        q: 'Does PrepPrint remember my favorite print settings next time?',
+        a: 'Yes. Your last-used slides-per-page, paper size, margins, color mode, and watermark are stored privately in your own browser (no login required). You can tap Reset next to Quick Print Presets anytime to return to defaults.',
       },
       {
         q: 'Are my uploaded lecture notes or personal PDFs stored anywhere?',
-        a: 'Never. PrepPrint is stateless—files are processed temporarily only to compile your download and are permanently erased immediately after the response completes.',
+        a: 'Never. Page slicing, image/PDF splicing, and custom dividers run locally in your browser, and server inversion jobs are permanently deleted immediately after your download completes.',
       },
     ],
   },
@@ -41,15 +49,15 @@ const GUIDES = {
     eyebrow: 'Exact-KB Compressor, PDF-to-JPG & Signature Cleaner Guide',
     heading: 'How to extract PDF pages as JPGs, clean signatures & hit exact KB limits',
     intro:
-      'Indian exam portals like NTA NEET, JEE Main, UPSC, SSC, and state counseling forms reject files that exceed strict KB caps even by 1 KB—and frequently reject shadowed signature photos. PrepPrint lets you extract PDF pages to individual JPGs, whiten photographed signatures to pure white paper, and compress files strictly below your target KB directly in your browser.',
+      'Indian exam portals like NTA NEET, JEE Main, UPSC, SSC, and state counseling forms reject files that exceed strict KB caps even by 1 KB—and frequently reject shadowed signature photos. PrepPrint lets you extract PDF pages to individual JPGs, whiten photographed signatures to pure white paper, inspect results with pinch/wheel zoom, and compress files strictly below your target KB directly in your browser.',
     steps: [
       {
         title: 'Upload photos, signatures, or PDFs',
         body: 'Drop JPG, PNG, or PDF files. On any PDF, click “p / JPG” or “Extract JPGs” to pick specific pages and pull them straight into your queue as separate JPG files.',
       },
       {
-        title: 'Crop, Sign Clean & enhance locally',
-        body: 'Crop tightly around your signature or document, then tap the pen icon (Sign Clean) to flatten paper shadows to pure #FFFFFF white with crisp blue/ink or pure black strokes.',
+        title: 'Crop, Sign Clean & zoom-check locally',
+        body: 'Crop tightly around your signature or document, then tap the pen icon (Sign Clean) to flatten paper shadows to pure #FFFFFF white with crisp blue/ink or pure black strokes. Pinch or scroll-zoom the preview to verify sharpness.',
       },
       {
         title: 'Compress strictly under your KB limit',
@@ -86,8 +94,8 @@ const GUIDES = {
         body: 'Use your phone rear camera directly or select existing gallery photos. Drag or tap the up/down arrows to put pages in the right order.',
       },
       {
-        title: 'Crop corners & apply a print filter',
-        body: 'Adjust the 4 page corners to remove desk backgrounds, then choose Enhanced Color, Print Grayscale, or Crisp B&W for sharp black-and-white laser printing.',
+        title: 'Precision corner crop & print filter',
+        body: 'Drag the 4 page corners using the live 3.5× magnifying loupe to remove desk backgrounds cleanly, compare with the Before/After split slider, and pick Enhanced Color, Print Grayscale, or Crisp B&W.',
       },
       {
         title: 'Export as PDF, ZIP, or Print Sheet Canvas',
@@ -106,18 +114,18 @@ const GUIDES = {
     ],
   },
   '/portrait-studio': {
-    eyebrow: 'Passport Photo Studio Guide',
-    heading: 'How to make 35×45 mm passport photos with a NEET / SSC name & date strip',
+    eyebrow: 'Passport & Exam Photo Studio Guide',
+    heading: 'How to make NEET, SSC & UPSC passport photos with a name & date strip',
     intro:
-      'Create studio-clean passport photos from a regular phone selfie—complete with automatic background removal, exact 35×45 mm framing, and optional candidate name and date footer strips.',
+      'Create studio-clean passport and 4×6 postcard photos from a regular phone selfie—complete with automatic background removal, direct drag-and-zoom framing, NTA/UPSC eye-alignment guides, and optional candidate name and Date of Photo (DOP) strips.',
     steps: [
       {
         title: 'Take a selfie or upload a portrait',
         body: 'Use a well-lit front-facing photo. PrepPrint removes the background locally in your browser without sending your face to third-party storage.',
       },
       {
-        title: 'Frame to 35×45 mm & pick background color',
-        body: 'Use the Framing Zoom and Head Position sliders to center your face cleanly, choose Pure White (NEET/NTA), Sky Blue, Passport Blue, or a custom color, and toggle the Name & Date Strip if required.',
+        title: 'Drag to align & pick background color',
+        body: 'Drag your photo directly on the preview (or scroll/pinch to zoom) with the optional head & eye alignment guide, choose Pure White (NEET/NTA), Sky Blue, Passport Blue, or a custom color, and toggle the Name & Date Strip if required.',
       },
       {
         title: 'Save JPG/PNG or print an A4 / 4×6 sheet',
@@ -143,11 +151,11 @@ const GUIDES = {
     steps: [
       {
         title: 'Drop multiple PDFs or images',
-        body: 'Upload as many PDF chapters or JPG/PNG cover pages as you need. Every page opens as a visual thumbnail card color-coded by source file.',
+        body: 'Upload as many PDF chapters or JPG/PNG/WebP cover pages as you need. Every page opens as a visual thumbnail card color-coded by source file, with a high-res preview lightbox.',
       },
       {
-        title: 'Drag to reorder, rotate or delete',
-        body: 'Drag cards into the exact sequence on desktop (or use ← / → arrows on mobile), rotate sideways pages 90°, duplicate pages, or remove blank slides.',
+        title: 'Drag, multi-select, rotate or undo',
+        body: 'Drag cards into sequence on desktop (or use ← / → arrows on mobile), Shift+Click to batch-rotate or delete multiple pages at once, and use 1-step Undo if you change your mind.',
       },
       {
         title: 'Merge & download losslessly',
@@ -177,11 +185,11 @@ const GUIDES = {
     steps: [
       {
         title: 'Upload front & back card images or PDFs',
-        body: 'Snap or upload the front and back of your ID card into the slots. Use the Swap button if you want to flip slot order.',
+        body: 'Snap or upload the front and back of your ID card into the slots. Drag and drop slots to swap positions, or tap Fill Front + Back to repeat one ID cleanly across the sheet.',
       },
       {
-        title: 'Crop, rotate & choose cut guides',
-        body: 'Trim extra table background using the built-in 85.6×54 crop tool, rotate 90° if needed, and pick Dashed or Solid scissor guides.',
+        title: 'Crop with 3×3 grid, rotate & zoom-check',
+        body: 'Trim desk background using the built-in 85.6×54 crop tool with a 3×3 alignment grid, rotate 90° if needed, pick Dashed or Solid scissor guides, and zoom the live sheet preview.',
       },
       {
         title: 'Generate your A4 print sheet',
