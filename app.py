@@ -249,7 +249,7 @@ def process_pdf_pages(
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=0,
     show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
     current_rect_idx=0, new_page=None, active_grid_rects=None,
-    outline_rects=None, whiten_rects=None
+    outline_rects=None, whiten_rects=None, skip_invert_pages=None
 ):
 
     def create_new_page(ref_w, ref_h):
@@ -293,10 +293,11 @@ def process_pdf_pages(
         )
 
         new_page.show_pdf_page(render_rect, doc, page_num)
-        apply_inversion(new_page, render_rect, do_invert)
+        page_do_invert = do_invert and (skip_invert_pages is None or page_num not in skip_invert_pages)
+        apply_inversion(new_page, render_rect, page_do_invert)
         if outline_rects is not None:
             outline_rects.append((new_page.number, render_rect))
-        if whiten_rects is not None and do_invert:
+        if whiten_rects is not None and page_do_invert:
             whiten_rects.append((new_page.number, render_rect))
 
         current_rect_idx += 1
@@ -344,19 +345,27 @@ def process_pdf_endpoint():
         if not page_indices:
             return jsonify({"error": "No valid pages selected to process."}), 400
 
+        skip_pages_raw = request.form.get('skip_invert_pages', '')
+        skip_pages_set = {
+            int(tok.strip()) for tok in skip_pages_raw.split(',')
+            if tok.strip().isdigit()
+        }
+
         out_doc = fitz.open()
         outline_rects = []
+        whiten_rects = []
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
             paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
             slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
-            grid_layout=grid_layout, outline_rects=outline_rects
+            grid_layout=grid_layout, outline_rects=outline_rects,
+            whiten_rects=whiten_rects, skip_invert_pages=skip_pages_set
         )
 
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin, whiten_bg=whiten_bg
+            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
@@ -410,6 +419,7 @@ def merge_pdfs_endpoint():
         int(tok.strip()) for tok in skip_invert_raw.split(',')
         if tok.strip().isdigit()
     }
+    skip_invert_page_maps = request.form.getlist('skip_invert_page_maps')
 
     try:
         out_doc = fitz.open()
@@ -423,6 +433,11 @@ def merge_pdfs_endpoint():
                 page_map_str = page_maps[index] if index < len(page_maps) else ''
                 page_indices = parse_page_indices(page_map_str, len(doc))
                 file_do_invert = do_invert and (index not in skip_invert_set)
+                file_skip_pages_raw = skip_invert_page_maps[index] if index < len(skip_invert_page_maps) else ''
+                file_skip_pages_set = {
+                    int(tok.strip()) for tok in file_skip_pages_raw.split(',')
+                    if tok.strip().isdigit()
+                }
                 if page_indices:
                     global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
                         doc, page_indices, n_up, orientation, gutter_type, out_doc,
@@ -430,7 +445,8 @@ def merge_pdfs_endpoint():
                         slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
                         grid_layout=grid_layout, current_rect_idx=global_rect_idx,
                         new_page=global_active_page, active_grid_rects=global_grid_rects,
-                        outline_rects=outline_rects, whiten_rects=whiten_rects
+                        outline_rects=outline_rects, whiten_rects=whiten_rects,
+                        skip_invert_pages=file_skip_pages_set
                     )
             finally:
                 doc.close()
