@@ -32,53 +32,53 @@ const OUTLINE_PRESETS = [
 
 const PRINT_PRESETS = [
   {
-    id: 'pw-4up',
-    label: '4-Up PW',
-    hint: '4/page · Left spiral · Dark→Light',
+    id: 'standard-4up',
+    label: '4-Up Standard',
+    hint: '4/page · Full width · Best for everyday lectures',
     settings: {
       nUp: 4, orientation: 'portrait', gridLayout: 'auto',
-      gutterMargin: 'left', pageMargin: 10, slideGap: 0,
-      showOutline: true, invertColors: true
+      gutterMargin: 'none', pageMargin: 8, slideGap: 0,
+      showOutline: true, invertColors: true, whitenBg: true
     }
   },
   {
-    id: 'dense-6up',
+    id: 'saver-6up',
     label: '6-Up Saver',
-    hint: '6/page · Left spiral · Max ink save',
+    hint: '6/page · Full width · Max paper & ink saving',
     settings: {
       nUp: 6, orientation: 'portrait', gridLayout: 'auto',
-      gutterMargin: 'left', pageMargin: 8, slideGap: 0,
-      showOutline: true, invertColors: true
+      gutterMargin: 'none', pageMargin: 6, slideGap: 0,
+      showOutline: true, invertColors: true, whitenBg: true
     }
   },
   {
-    id: 'micro-8up',
-    label: '8-Up Micro',
-    hint: '8/page · Full width · Revision sheet',
+    id: 'big-2up',
+    label: '2-Up Big Notes',
+    hint: '2/page · Full width · Great for dense diagrams',
+    settings: {
+      nUp: 2, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'none', pageMargin: 8, slideGap: 0,
+      showOutline: true, invertColors: true, whitenBg: true
+    }
+  },
+  {
+    id: 'spiral-4up',
+    label: '4-Up Spiral',
+    hint: '4/page · Left spiral margin · For chapter binding',
+    settings: {
+      nUp: 4, orientation: 'portrait', gridLayout: 'auto',
+      gutterMargin: 'left', pageMargin: 8, slideGap: 0,
+      showOutline: true, invertColors: true, whitenBg: true
+    }
+  },
+  {
+    id: 'cheat-8up',
+    label: '8-Up Cheat Sheet',
+    hint: '8/page · Full width · Last-day revision & formulas',
     settings: {
       nUp: 8, orientation: 'portrait', gridLayout: 'auto',
       gutterMargin: 'none', pageMargin: 6, slideGap: 0,
-      showOutline: true, invertColors: true
-    }
-  },
-  {
-    id: 'large-2up',
-    label: '2-Up Large',
-    hint: '2/page · Easy reading · Left spiral',
-    settings: {
-      nUp: 2, orientation: 'portrait', gridLayout: 'auto',
-      gutterMargin: 'left', pageMargin: 10, slideGap: 0,
-      showOutline: true, invertColors: true
-    }
-  },
-  {
-    id: 'clean-1up',
-    label: '1-Up Full',
-    hint: 'Full slide · Landscape · Dark→Light',
-    settings: {
-      nUp: 1, orientation: 'landscape', gridLayout: 'auto',
-      gutterMargin: 'none', pageMargin: 6, slideGap: 0,
-      showOutline: false, invertColors: true
+      showOutline: true, invertColors: true, whitenBg: true
     }
   }
 ];
@@ -374,6 +374,59 @@ async function buildDividerPdfAsset({ title, subtitle, style, pageW, pageH, imag
   return { pdfFile, thumbUrl, w: safeW, h: safeH };
 }
 
+async function buildImagePdfAsset(file, pageW, pageH) {
+  const safeW = clamp(Number(pageW) || 595.28, 140, 2835);
+  const safeH = clamp(Number(pageH) || 841.89, 140, 2835);
+  const { jpegUrl } = await normalizeImageToJpegDataUrl(file, 1600);
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([safeW, safeH]);
+  page.drawRectangle({ x: 0, y: 0, width: safeW, height: safeH, color: rgb(1, 1, 1) });
+
+  const base64 = jpegUrl.split(',')[1];
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const embeddedImg = await pdfDoc.embedJpg(bytes);
+
+  const margin = Math.min(safeW, safeH) * 0.04;
+  const availW = safeW - margin * 2;
+  const availH = safeH - margin * 2;
+  const scale = Math.min(availW / embeddedImg.width, availH / embeddedImg.height);
+  const drawW = embeddedImg.width * scale;
+  const drawH = embeddedImg.height * scale;
+  page.drawImage(embeddedImg, {
+    x: (safeW - drawW) / 2,
+    y: (safeH - drawH) / 2,
+    width: drawW,
+    height: drawH
+  });
+
+  const pdfBytes = await pdfDoc.save();
+  return { pdfBytes, thumbs: [jpegUrl] };
+}
+
+async function renderPdfBytesThumbnails(pdfBytes) {
+  if (!window.pdfjsLib) return [];
+  const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(pdfBytes.slice(0)) }).promise;
+  const thumbs = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({ scale: 0.35 });
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = vp.width;
+    canvas.height = vp.height;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    thumbs.push(canvas.toDataURL('image/jpeg', 0.68));
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  try { pdf.destroy(); } catch {}
+  return thumbs;
+}
+
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
   if (baseRows === baseCols) return [baseRows, baseCols];
@@ -431,6 +484,13 @@ export function FileUpload() {
   const [divImageName, setDivImageName] = useState('');
   const [divInsertAfter, setDivInsertAfter] = useState('end');
   const [divSaving, setDivSaving] = useState(false);
+  // When set, inserts pages directly INSIDE a specific PDF at insertAtIndex (0 = before P1, N = after PN)
+  const [pageInsertTarget, setPageInsertTarget] = useState(null);
+  const [insertTab, setInsertTab] = useState('document'); // 'document' | 'divider'
+  const [insertStagedItems, setInsertStagedItems] = useState([]); // [{ id, name, type, pdfBytes, thumbs }]
+  const [insertExtracting, setInsertExtracting] = useState(false);
+  const [insertSkipInvert, setInsertSkipInvert] = useState(true);
+  const [divError, setDivError] = useState('');
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
@@ -578,8 +638,14 @@ export function FileUpload() {
     });
   };
 
-  // Open Divider Modal (Create new or Edit existing divider)
+  // Open Divider Modal (Queue level: create new or edit existing divider)
   const openDividerModal = (existingItem = null) => {
+    setPageInsertTarget(null);
+    setInsertTab('divider');
+    setInsertStagedItems([]);
+    setInsertExtracting(false);
+    setInsertSkipInvert(true);
+    setDivError('');
     if (existingItem && existingItem.dividerConfig) {
       const c = existingItem.dividerConfig;
       setEditingDividerId(existingItem.id);
@@ -607,6 +673,88 @@ export function FileUpload() {
     setShowDividerModal(true);
   };
 
+  // Open Insert Modal targeted directly BETWEEN pages of a PDF (Smallpdf-style '+' button)
+  const openInsertBetweenPages = (fileItem, insertAtIndex, defaultTab = 'document') => {
+    setEditingDividerId(null);
+    setPageInsertTarget({ fileId: fileItem.id, insertAtIndex });
+    setInsertTab(defaultTab);
+    setInsertStagedItems([]);
+    setInsertExtracting(false);
+    setInsertSkipInvert(true);
+    setDivError('');
+    setDivTitle('');
+    setDivSubtitle('');
+    setDivStyle('minimal');
+    setDivSizeMode('match');
+    setDivCustomWmm('210');
+    setDivCustomHmm('297');
+    setDivImageUrl('');
+    setDivImageName('');
+    setShowDividerModal(true);
+  };
+
+  // Immediately extract all pages/images when user selects PDF, JPG, JPEG, PNG, WebP, etc.
+  const handleStageInsertFiles = async (fileList) => {
+    const picked = Array.from(fileList || []);
+    if (picked.length === 0) return;
+    setDivError('');
+    setInsertExtracting(true);
+    try {
+      const targetPdfItem = pageInsertTarget
+        ? files.find(f => f.id === pageInsertTarget.fileId)
+        : files.find(f => !f.isDivider && fileAspects[f.id]);
+      const matchedAspect = (targetPdfItem && fileAspects[targetPdfItem.id]) || { w: 595.28, h: 841.89 };
+
+      const newlyStaged = [];
+      for (const file of picked) {
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        const isImg = (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|bmp|gif|jfif)$/i.test(file.name);
+        if (!isPdf && !isImg) {
+          setDivError(`Skipped "${file.name}" — please pick PDF, JPG, JPEG, PNG, or WebP files.`);
+          continue;
+        }
+        try {
+          if (isPdf) {
+            const rawBuf = await file.arrayBuffer();
+            const pdfBytes = new Uint8Array(rawBuf);
+            // Validate pdf-lib can read it before staging
+            await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+            const thumbs = await renderPdfBytesThumbnails(pdfBytes);
+            if (!thumbs.length) throw new Error('No pages found in PDF.');
+            newlyStaged.push({
+              id: `stg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name,
+              type: 'pdf',
+              pdfBytes,
+              thumbs
+            });
+          } else {
+            const imgAsset = await buildImagePdfAsset(file, matchedAspect.w, matchedAspect.h);
+            newlyStaged.push({
+              id: `stg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: file.name,
+              type: 'image',
+              pdfBytes: imgAsset.pdfBytes,
+              thumbs: imgAsset.thumbs
+            });
+          }
+        } catch (fileErr) {
+          console.error('Error extracting file for insert:', file.name, fileErr);
+          setDivError(`Could not read "${file.name}". If it's password-locked, unlock it first.`);
+        }
+      }
+      if (newlyStaged.length > 0) {
+        setInsertStagedItems(prev => [...prev, ...newlyStaged]);
+      }
+    } finally {
+      setInsertExtracting(false);
+    }
+  };
+
+  const removeStagedInsertItem = (stageId) => {
+    setInsertStagedItems(prev => prev.filter(item => item.id !== stageId));
+  };
+
   const handleDividerImageChange = async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
@@ -621,12 +769,16 @@ export function FileUpload() {
   };
 
   const handleSaveDivider = async () => {
-    if (divSaving) return;
+    if (divSaving || insertExtracting) return;
+    if (pageInsertTarget && insertTab === 'document' && insertStagedItems.length === 0) return;
+    setDivError('');
     setDivSaving(true);
     try {
       // Determine target PDF dimensions in points
-      const firstLecturePdf = files.find(f => !f.isDivider && fileAspects[f.id]);
-      const matchedAspect = firstLecturePdf ? fileAspects[firstLecturePdf.id] : { w: 960, h: 540 };
+      const targetPdfItem = pageInsertTarget
+        ? files.find(f => f.id === pageInsertTarget.fileId)
+        : files.find(f => !f.isDivider && fileAspects[f.id]);
+      const matchedAspect = (targetPdfItem && fileAspects[targetPdfItem.id]) || { w: 960, h: 540 };
 
       let targetW = matchedAspect.w;
       let targetH = matchedAspect.h;
@@ -643,6 +795,85 @@ export function FileUpload() {
         targetH = hMm * MM_TO_PT;
       }
 
+      // CASE A: Splice pages directly BETWEEN pages inside an existing PDF (Smallpdf-style)
+      if (pageInsertTarget && targetPdfItem) {
+        const baseBytes = await targetPdfItem.file.arrayBuffer();
+        const baseDoc = await PDFDocument.load(baseBytes, { ignoreEncryption: true });
+        const insertAt = clamp(pageInsertTarget.insertAtIndex, 0, baseDoc.getPageCount());
+        let cursor = insertAt;
+        const insertedEntries = [];
+
+        if (insertTab === 'document' && insertStagedItems.length > 0) {
+          for (const item of insertStagedItems) {
+            const insertDoc = await PDFDocument.load(item.pdfBytes, { ignoreEncryption: true });
+            const copiedPages = await baseDoc.copyPages(insertDoc, insertDoc.getPageIndices());
+            copiedPages.forEach((cp, idx) => {
+              baseDoc.insertPage(cursor, cp);
+              cursor += 1;
+              insertedEntries.push({
+                index: 0,
+                displayNum: 1,
+                thumbnail: item.thumbs[idx] || item.thumbs[0] || '',
+                keep: true,
+                skipInvert: insertSkipInvert,
+                isInserted: true
+              });
+            });
+          }
+        } else {
+          const finalTitle = divTitle.trim() || 'Section Notes';
+          const built = await buildDividerPdfAsset({
+            title: finalTitle,
+            subtitle: divSubtitle.trim(),
+            style: divStyle,
+            pageW: targetW,
+            pageH: targetH,
+            imageDataUrl: divImageUrl || ''
+          });
+          const dividerBytes = new Uint8Array(await built.pdfFile.arrayBuffer());
+          const insertDoc = await PDFDocument.load(dividerBytes, { ignoreEncryption: true });
+          const [cp] = await baseDoc.copyPages(insertDoc, [0]);
+          baseDoc.insertPage(cursor, cp);
+          insertedEntries.push({
+            index: 0,
+            displayNum: 1,
+            thumbnail: built.thumbUrl,
+            keep: true,
+            skipInvert: true,
+            isInserted: true
+          });
+        }
+
+        const mergedBytes = await baseDoc.save();
+        const updatedFile = new File([mergedBytes], targetPdfItem.file.name, { type: 'application/pdf' });
+
+        // Reset cached pdf.js handle so Slide Inspector reads the newly spliced pages
+        if (activePdfDocRef.current.fileId === targetPdfItem.id && activePdfDocRef.current.pdf) {
+          try { activePdfDocRef.current.pdf.destroy(); } catch {}
+          activePdfDocRef.current = { fileId: null, pdf: null };
+        }
+
+        setFiles(prev => prev.map(f => (
+          f.id === targetPdfItem.id
+            ? { ...f, file: updatedFile, status: 'idle', progress: 0, statusText: 'Waiting in queue...' }
+            : f
+        )));
+        setActiveModalFile(prev => (prev && prev.id === targetPdfItem.id ? { ...prev, file: updatedFile } : prev));
+
+        setPageMaps(prev => {
+          const existing = prev[targetPdfItem.id] ? [...prev[targetPdfItem.id]] : [];
+          existing.splice(insertAt, 0, ...insertedEntries);
+          const reindexed = existing.map((p, i) => ({ ...p, index: i, displayNum: i + 1 }));
+          return { ...prev, [targetPdfItem.id]: reindexed };
+        });
+
+        setShowDividerModal(false);
+        setPageInsertTarget(null);
+        setInsertStagedItems([]);
+        return;
+      }
+
+      // CASE B: Insert or Edit a standalone Divider PDF item in the Lecture Queue
       const finalTitle = divTitle.trim() || 'Chapter Divider';
       const { pdfFile, thumbUrl, w, h } = await buildDividerPdfAsset({
         title: finalTitle,
@@ -668,7 +899,7 @@ export function FileUpload() {
 
       setPageMaps(prev => ({
         ...prev,
-        [targetId]: [{ index: 0, displayNum: 1, thumbnail: thumbUrl, keep: true }]
+        [targetId]: [{ index: 0, displayNum: 1, thumbnail: thumbUrl, keep: true, skipInvert: true }]
       }));
       setFileAspects(prev => ({ ...prev, [targetId]: { w, h } }));
 
@@ -703,14 +934,14 @@ export function FileUpload() {
           }
           return next;
         });
-        // Auto-enable Merge when inserting a divider so it combines cleanly into 1 PDF
         setIsMerging(true);
       }
 
       setShowDividerModal(false);
       setEditingDividerId(null);
     } catch (err) {
-      console.error('Failed to build divider PDF:', err);
+      console.error('Failed to insert page/divider:', err);
+      setDivError(err?.message || 'Could not insert pages. Please try a different file.');
     } finally {
       setDivSaving(false);
     }
@@ -1023,36 +1254,45 @@ export function FileUpload() {
     try {
       const fileReader = new FileReader();
       fileReader.onload = async function () {
-        const typedarray = new Uint8Array(this.result);
-        const pdf = await window.pdfjsLib.getDocument(typedarray).promise;
-        const totalPages = pdf.numPages;
-        const pagesArray = [];
-        for (let i = 1; i <= totalPages; i++) {
-          const page = await pdf.getPage(i);
-          if (i === 1) {
-            // Store true unscaled PDF points so Divider "Match Uploaded PDF" uses exact dimensions
-            const trueVp = page.getViewport({ scale: 1.0 });
-            setFileAspects(prev => ({ ...prev, [id]: { w: trueVp.width, h: trueVp.height } }));
-          }
-          const viewport = page.getViewport({ scale: 0.35 });
-          const canvas = document.createElement('canvas');
-          const context = canvas.getContext('2d');
-          canvas.height = viewport.height;
-          canvas.width = viewport.width;
-          await page.render({ canvasContext: context, viewport: viewport }).promise;
-          const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
-          canvas.width = 0;
-          canvas.height = 0;
+        try {
+          const typedarray = new Uint8Array(this.result);
+          const pdf = await window.pdfjsLib.getDocument({ data: typedarray }).promise;
+          const totalPages = pdf.numPages;
+          const pagesArray = [];
+          for (let i = 1; i <= totalPages; i++) {
+            const page = await pdf.getPage(i);
+            if (i === 1) {
+              // Store true unscaled PDF points so Divider "Match Uploaded PDF" uses exact dimensions
+              const trueVp = page.getViewport({ scale: 1.0 });
+              setFileAspects(prev => ({ ...prev, [id]: { w: trueVp.width, h: trueVp.height } }));
+            }
+            const viewport = page.getViewport({ scale: 0.35 });
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: context, viewport: viewport }).promise;
+            const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
+            canvas.width = 0;
+            canvas.height = 0;
 
-          let keep = true;
-          if (totalPages >= 2) {
-            if (i === 1 && autoSkipRef.current.first) keep = false;
-            if (i === totalPages && autoSkipRef.current.last) keep = false;
+            let keep = true;
+            if (totalPages >= 2) {
+              if (i === 1 && autoSkipRef.current.first) keep = false;
+              if (i === totalPages && autoSkipRef.current.last) keep = false;
+            }
+            pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep });
           }
-          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep });
+          try { pdf.destroy(); } catch {}
+          setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
+        } catch (renderErr) {
+          console.error('Error rendering PDF thumbnails:', renderErr);
+          setFiles(prev => prev.map(f => (
+            f.id === id ? { ...f, status: 'error', statusText: 'Could not read PDF (may be corrupted or locked).' } : f
+          )));
         }
-        try { pdf.destroy(); } catch {}
-        setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
       };
       fileReader.readAsArrayBuffer(fileObj);
     } catch (err) {
@@ -1060,17 +1300,48 @@ export function FileUpload() {
     }
   };
 
-  const onDrop = useCallback((acceptedFiles) => {
-    const newFiles = acceptedFiles.map(file => {
-      const id = Math.random().toString(36).substring(7);
-      generateThumbnails(file, id);
-      return { id, file, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
-    });
-    setFiles(prev => [...prev, ...newFiles].slice(0, 25));
+  const onDrop = useCallback(async (acceptedFiles) => {
+    const newItems = [];
+    for (const file of acceptedFiles) {
+      const id = `f_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      const isImg = (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|bmp|gif|jfif)$/i.test(file.name);
+      if (isPdf) {
+        generateThumbnails(file, id);
+        newItems.push({ id, file, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' });
+      } else if (isImg) {
+        try {
+          const { pdfBytes, thumbs } = await buildImagePdfAsset(file, 595.28, 841.89);
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'Image';
+          const pdfFile = new File([pdfBytes], `${baseName}.pdf`, { type: 'application/pdf' });
+          setPageMaps(prev => ({
+            ...prev,
+            [id]: [{ index: 0, displayNum: 1, thumbnail: thumbs[0] || '', keep: true, skipInvert: true, isInserted: true }]
+          }));
+          setFileAspects(prev => ({ ...prev, [id]: { w: 595.28, h: 841.89 } }));
+          newItems.push({ id, file: pdfFile, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' });
+        } catch (err) {
+          console.error('Failed to convert dropped image to PDF:', file.name, err);
+        }
+      }
+    }
+    if (newItems.length > 0) {
+      setFiles(prev => [...prev, ...newItems].slice(0, 25));
+    }
   }, [pdfJsLoaded]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
-    onDrop, accept: { 'application/pdf': ['.pdf'] }, maxFiles: 25, disabled: isGlobalProcessing || !pdfJsLoaded
+    onDrop,
+    accept: {
+      'application/pdf': ['.pdf'],
+      'image/jpeg': ['.jpg', '.jpeg', '.jfif'],
+      'image/png': ['.png'],
+      'image/webp': ['.webp'],
+      'image/bmp': ['.bmp'],
+      'image/gif': ['.gif']
+    },
+    maxFiles: 25,
+    disabled: isGlobalProcessing || !pdfJsLoaded
   });
 
   const applyPrintPreset = (preset) => {
@@ -1084,6 +1355,7 @@ export function FileUpload() {
     setSlideGap(s.slideGap);
     setShowOutline(s.showOutline);
     setInvertColors(s.invertColors);
+    if (typeof s.whitenBg === 'boolean') setWhitenBg(s.whitenBg);
   };
 
   const activePresetId = useMemo(() => {
@@ -1286,7 +1558,9 @@ export function FileUpload() {
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
     formData.append('whiten_bg', invertColors && whitenBg);
+    const skipInvertPages = filePages ? filePages.filter(p => p.keep && p.skipInvert).map(p => p.index).join(',') : '';
     formData.append('skip_invert', isDivider ? 'true' : 'false');
+    formData.append('skip_invert_pages', skipInvertPages);
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -1309,17 +1583,21 @@ export function FileUpload() {
         ? `${cleanedCustom}.pdf`
         : `PrepPrint_${stripPdfExt(currentFile.name)}.pdf`;
 
-      const blob = await response.blob();
+      const rawBlob = await response.blob();
       if (isCancelledRef.current) return;
+      if (!rawBlob || rawBlob.size === 0) {
+        throw new Error('Server returned an empty PDF. Please try again.');
+      }
+      const pdfBlob = rawBlob.type === 'application/pdf' ? rawBlob : new Blob([rawBlob], { type: 'application/pdf' });
 
-      const downloadUrl = window.URL.createObjectURL(blob);
+      const downloadUrl = window.URL.createObjectURL(pdfBlob);
       const link = document.createElement('a');
       link.href = downloadUrl;
       link.download = downloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1500);
+      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 4000);
 
       updateFile({ status: 'success', progress: 100, statusText: 'Complete!' });
     } catch (err) {
@@ -1365,8 +1643,12 @@ export function FileUpload() {
     formData.append('outline_color', outlineColor);
 
     files.forEach(f => {
-      const explicitPages = pageMaps[f.id] ? pageMaps[f.id].filter(p => p.keep).map(p => p.index).join(',') : '';
+      const fp = pageMaps[f.id] || [];
+      const kept = fp.filter(p => p.keep);
+      const explicitPages = fp.length > 0 && kept.length === 0 ? 'none' : kept.map(p => p.index).join(',');
+      const skipPages = kept.filter(p => p.skipInvert).map(p => p.index).join(',');
       formData.append('page_maps', explicitPages);
+      formData.append('skip_invert_page_maps', skipPages);
     });
 
     const progressInterval = setInterval(() => {
@@ -1384,17 +1666,21 @@ export function FileUpload() {
       const cleanedMerged = sanitizeFilename(mergedFilename);
       const mergedDownloadName = cleanedMerged ? `${cleanedMerged}.pdf` : 'PrepPrint_Merged.pdf';
 
-      const blob = await response.blob();
+      const rawBlob = await response.blob();
       if (isCancelledRef.current) return;
+      if (!rawBlob || rawBlob.size === 0) {
+        throw new Error('Server returned an empty PDF. Please try again.');
+      }
+      const pdfBlob = rawBlob.type === 'application/pdf' ? rawBlob : new Blob([rawBlob], { type: 'application/pdf' });
 
-      const downloadUrl = window.URL.createObjectURL(blob);
+      const downloadUrl = window.URL.createObjectURL(pdfBlob);
       const link = document.createElement('a');
       link.href = downloadUrl;
       link.download = mergedDownloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1500);
+      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 4000);
 
       setFiles(prev => prev.map(f => ({ ...f, status: 'success', progress: 100, statusText: 'Merged!' })));
     } catch (err) {
@@ -1425,6 +1711,9 @@ export function FileUpload() {
         if (isCancelledRef.current) break;
         if (shouldReprocessAll || files[i].status === 'idle' || files[i].status === 'error') {
           await processSingleFile(files[i].id, files[i].file, files[i].customName, Boolean(files[i].isDivider), controller.signal);
+          if (i < files.length - 1 && !isCancelledRef.current) {
+            await new Promise(res => setTimeout(res, 350));
+          }
         }
       }
     }
@@ -1470,7 +1759,7 @@ export function FileUpload() {
       if (!pages) continue;
       for (const p of pages) {
         if (p.keep) {
-          collected.push({ ...p, isDivider: Boolean(f.isDivider) });
+          collected.push({ ...p, isDivider: Boolean(f.isDivider || p.skipInvert) });
           if (collected.length >= nUp) return collected;
         }
       }
@@ -2010,14 +2299,14 @@ export function FileUpload() {
                 <UploadCloud className="w-6 h-6" />
               </div>
               <p className="text-base sm:text-lg font-bold text-gray-900 dark:text-white text-center">
-                Drop lecture PDFs here
+                Drop lecture PDFs or Images here
               </p>
               <p className="text-xs text-gray-500 dark:text-slate-400 text-center mt-1">
-                Up to 25 files · Dark slides ➔ crisp white print sheets
+                PDF, JPG, PNG, WebP · Up to 25 files · Dark slides ➔ crisp white print sheets
               </p>
               <span className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors">
                 <Plus className="w-4 h-4" />
-                Select PDF Files
+                Select PDFs or Images
               </span>
             </div>
           )}
@@ -2059,7 +2348,7 @@ export function FileUpload() {
                     >
                       <input {...getInputProps()} />
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add PDFs</span>
+                      <span>Add Files</span>
                     </div>
                   </div>
                 )}
@@ -2252,16 +2541,26 @@ export function FileUpload() {
                               ) : (
                                 <button
                                   type="button"
+                                  disabled={pagesData.length === 0}
                                   onClick={() => openSliceModal(f)}
-                                  title="Visually remove ads, cover, or unwanted pages"
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  title="Visually remove ads, cover, or insert PDFs/images between pages"
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors disabled:opacity-60 ${
                                     excludedCount > 0
                                       ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
                                       : 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800/70 hover:bg-blue-50 dark:hover:bg-blue-900/30'
                                   }`}
                                 >
-                                  <Scissors className="w-3 h-3" />
-                                  <span>{excludedCount > 0 ? `Slice (${excludedCount} cut)` : 'Slice Pages'}</span>
+                                  {pagesData.length === 0 ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Loading...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Scissors className="w-3 h-3" />
+                                      <span>{excludedCount > 0 ? `Slice (${excludedCount} cut)` : 'Slice & Insert'}</span>
+                                    </>
+                                  )}
                                 </button>
                               )}
 
@@ -2368,22 +2667,174 @@ export function FileUpload() {
               <div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
                   <FilePlus2 className="w-4 h-4 text-indigo-500" />
-                  {editingDividerId ? 'Edit Divider Page' : 'Insert Divider / Notes Page'}
+                  {pageInsertTarget
+                    ? (pageInsertTarget.insertAtIndex === 0 ? 'Insert Before Page 1' : `Insert After Page ${pageInsertTarget.insertAtIndex}`)
+                    : (editingDividerId ? 'Edit Divider Page' : 'Insert Divider / Notes Page')}
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
-                  Stays pure white with original image colors even when Dark ➔ Light is ON
+                  {pageInsertTarget
+                    ? 'Add a custom notes/divider page or splice another PDF/image right here'
+                    : 'Stays pure white with original image colors even when Dark ➔ Light is ON'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowDividerModal(false)}
+                onClick={() => { setShowDividerModal(false); setPageInsertTarget(null); }}
                 className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {pageInsertTarget && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-gray-100 dark:bg-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => { setInsertTab('document'); setDivError(''); }}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                    insertTab === 'document'
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                      : 'text-gray-600 dark:text-slate-300 hover:text-gray-900'
+                  }`}
+                >
+                  Add PDF / Images
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setInsertTab('divider'); setDivError(''); }}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                    insertTab === 'divider'
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                      : 'text-gray-600 dark:text-slate-300 hover:text-gray-900'
+                  }`}
+                >
+                  Custom Divider / Notes
+                </button>
+              </div>
+            )}
+
+            {divError && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-600 dark:text-red-300">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{divError}</span>
+              </div>
+            )}
+
             <div className="space-y-3">
+              {pageInsertTarget && insertTab === 'document' ? (
+                <>
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (e.dataTransfer?.files?.length) handleStageInsertFiles(e.dataTransfer.files);
+                    }}
+                  >
+                    <label className="flex flex-col items-center justify-center gap-1.5 px-4 py-5 rounded-xl border-2 border-dashed border-indigo-300 dark:border-indigo-700/80 bg-indigo-50/40 dark:bg-indigo-950/20 hover:border-indigo-500 cursor-pointer transition-colors">
+                      {insertExtracting ? (
+                        <>
+                          <Loader2 className="w-6 h-6 text-indigo-500 animate-spin" />
+                          <span className="text-xs font-bold text-indigo-600 dark:text-indigo-300">Extracting pages &amp; thumbnails...</span>
+                        </>
+                      ) : (
+                        <>
+                          <UploadCloud className="w-6 h-6 text-indigo-500" />
+                          <span className="text-xs font-bold text-gray-800 dark:text-white text-center">
+                            {insertStagedItems.length > 0 ? 'Add more PDFs or Images' : 'Drop or pick any PDF, JPG, JPEG, PNG, or WebP'}
+                          </span>
+                          <span className="text-[11px] text-gray-500 dark:text-slate-400 text-center">
+                            Select 1 or multiple files — PDF pages extract immediately below
+                          </span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        multiple
+                        accept="application/pdf,.pdf,image/*"
+                        disabled={insertExtracting}
+                        onChange={(e) => {
+                          if (e.target.files?.length) handleStageInsertFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {insertStagedItems.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-gray-700 dark:text-slate-200">
+                          Ready to insert ({insertStagedItems.reduce((sum, it) => sum + it.thumbs.length, 0)} page{insertStagedItems.reduce((sum, it) => sum + it.thumbs.length, 0) === 1 ? '' : 's'})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setInsertStagedItems([])}
+                          className="text-[11px] font-bold text-red-500 hover:underline"
+                        >
+                          Clear all
+                        </button>
+                      </div>
+
+                      <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+                        {insertStagedItems.map((item) => (
+                          <div key={item.id} className="p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/40 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {item.type === 'pdf' ? (
+                                  <FileText className="w-3.5 h-3.5 text-indigo-500 flex-shrink-0" />
+                                ) : (
+                                  <ImagePlus className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                                )}
+                                <span className="text-xs font-bold text-gray-800 dark:text-white truncate">{item.name}</span>
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 flex-shrink-0">
+                                  {item.thumbs.length}p
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => removeStagedInsertItem(item.id)}
+                                title="Remove file"
+                                className="p-1 rounded text-gray-400 hover:text-red-500"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                              {item.thumbs.map((thumb, tIdx) => (
+                                <div key={tIdx} className="relative flex-shrink-0 w-16 rounded-md overflow-hidden border border-gray-200 dark:border-slate-700 bg-white">
+                                  <img
+                                    src={thumb}
+                                    alt={`${item.name} page ${tIdx + 1}`}
+                                    className="w-full h-16 object-contain"
+                                    style={{ filter: slidePreviewFilter(insertSkipInvert, modalInvertPreview) }}
+                                  />
+                                  <span className="block text-center text-[9px] font-bold text-gray-500 bg-gray-50 dark:bg-slate-900 border-t border-gray-100 dark:border-slate-800">
+                                    P{tIdx + 1}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50/60 dark:bg-slate-800/30 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={insertSkipInvert}
+                      onChange={(e) => setInsertSkipInvert(e.target.checked)}
+                      className="w-4 h-4 text-indigo-600 rounded"
+                    />
+                    <span className="text-xs font-semibold text-gray-700 dark:text-slate-200">
+                      Keep original colors (uncheck if inserting dark-mode slides)
+                    </span>
+                  </label>
+                </>
+              ) : (
+                <>
               <div>
                 <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Heading / Chapter Title</label>
                 <input
@@ -2488,7 +2939,7 @@ export function FileUpload() {
                 )}
               </div>
 
-              {!editingDividerId && files.length > 0 && (
+              {!pageInsertTarget && !editingDividerId && files.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Insert Position</label>
                   <select
@@ -2505,24 +2956,32 @@ export function FileUpload() {
                   </select>
                 </div>
               )}
+                </>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setShowDividerModal(false)}
+                onClick={() => { setShowDividerModal(false); setPageInsertTarget(null); }}
                 className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={divSaving}
+                disabled={divSaving || insertExtracting || (pageInsertTarget && insertTab === 'document' && insertStagedItems.length === 0)}
                 onClick={handleSaveDivider}
                 className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm disabled:opacity-50 flex items-center gap-1.5"
               >
                 {divSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{editingDividerId ? 'Save Changes' : 'Insert Divider Page'}</span>
+                <span>
+                  {pageInsertTarget
+                    ? (insertTab === 'document'
+                        ? (insertStagedItems.length > 0 ? `Insert ${insertStagedItems.reduce((sum, it) => sum + it.thumbs.length, 0)} Page${insertStagedItems.reduce((sum, it) => sum + it.thumbs.length, 0) === 1 ? '' : 's'} Here` : 'Insert Pages Here')
+                        : 'Insert Divider Here')
+                    : (editingDividerId ? 'Save Changes' : 'Insert Divider Page')}
+                </span>
               </button>
             </div>
           </div>
@@ -2823,6 +3282,24 @@ export function FileUpload() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => openInsertBetweenPages(activeModalFile, 0, 'document')}
+                    title="Insert a PDF, image, or divider page before Page 1"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 flex items-center gap-1 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Before P1</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openInsertBetweenPages(activeModalFile, currentModalPages.length, 'document')}
+                    title="Append any PDF, JPG, PNG, or divider page at the end"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-300 dark:border-indigo-700 bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add PDF / Images</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={skipCoverPage}
                     className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
                       !isCoverKept
@@ -2882,38 +3359,71 @@ export function FileUpload() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-100/50 dark:bg-gray-900/20">
+            <div className="flex-1 overflow-y-auto p-4 sm:px-8 sm:py-6 bg-gray-100/50 dark:bg-gray-900/20">
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-6">
                 {currentModalPages.map((page, pIdx) => (
-                  <div
-                    key={pIdx}
-                    onClick={(e) => togglePageSelection(activeModalFile.id, pIdx, e.shiftKey)}
-                    className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}
-                  >
+                  <div key={pIdx} className="relative group/slot">
+                    <div
+                      onClick={(e) => togglePageSelection(activeModalFile.id, pIdx, e.shiftKey)}
+                      className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}
+                    >
+                      {page.isInserted && (
+                        <span className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black uppercase tracking-wide shadow">
+                          Added
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        title="Inspect full slide"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInspectPageIdx(pIdx);
+                        }}
+                        className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-gray-900/75 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-blue-600 transition-all shadow"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="aspect-[3/4] flex items-center justify-center p-2 bg-gray-50 dark:bg-gray-900/50">
+                        <img
+                          src={page.thumbnail}
+                          alt={`Page ${page.displayNum}`}
+                          className="max-h-full max-w-full object-contain pointer-events-none"
+                          style={{ filter: slidePreviewFilter(Boolean(activeModalFile.isDivider || page.skipInvert), modalInvertPreview) }}
+                        />
+                      </div>
+                      <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center gap-1 bg-gray-50 dark:bg-gray-900">
+                        <span className="text-xs font-bold text-gray-500 dark:text-gray-400">Page {page.displayNum}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            title={`Insert page or PDF after Page ${page.displayNum}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openInsertBetweenPages(activeModalFile, pIdx + 1);
+                            }}
+                            className="sm:hidden px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-black flex items-center gap-0.5"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add</span>
+                          </button>
+                          {page.keep ? (<div className="w-4 h-4 rounded-full border border-gray-300 dark:border-gray-600 flex items-center justify-center group-hover:border-blue-500"><div className="w-2 h-2 rounded-full bg-transparent group-hover:bg-blue-500"></div></div>) : (<div className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center"><X className="w-2.5 h-2.5 text-white stroke-[4]" /></div>)}
+                        </div>
+                      </div>
+                      {!page.keep && (<div className="absolute inset-0 bg-red-500/10 backdrop-blur-[0.5px] flex flex-col items-center justify-center pointer-events-none"><div className="bg-red-600 text-white font-black text-xs px-2 py-1 rounded shadow flex items-center space-x-1"><Trash2 className="w-3 h-3" /><span>DELETING</span></div></div>)}
+                    </div>
+
+                    {/* Smallpdf-style '+' insertion button centered right between pages on desktop */}
                     <button
                       type="button"
-                      title="Inspect full slide"
+                      title={`Insert PDF, image, or divider after Page ${page.displayNum}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setInspectPageIdx(pIdx);
+                        openInsertBetweenPages(activeModalFile, pIdx + 1, 'document');
                       }}
-                      className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-gray-900/75 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-blue-600 transition-all shadow"
+                      className="hidden sm:flex items-center justify-center w-7 h-7 rounded-full bg-white dark:bg-slate-800 border-2 border-indigo-500 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 hover:scale-110 shadow-md absolute left-full ml-3 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 opacity-90 group-hover/slot:opacity-100 hover:opacity-100 transition-all"
                     >
-                      <ZoomIn className="w-3.5 h-3.5" />
+                      <Plus className="w-4 h-4 stroke-[2.5]" />
                     </button>
-                    <div className="aspect-[3/4] flex items-center justify-center p-2 bg-gray-50 dark:bg-gray-900/50">
-                      <img
-                        src={page.thumbnail}
-                        alt={`Page ${page.displayNum}`}
-                        className="max-h-full max-w-full object-contain pointer-events-none"
-                        style={{ filter: slidePreviewFilter(Boolean(activeModalFile.isDivider), modalInvertPreview) }}
-                      />
-                    </div>
-                    <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
-                      <span className="text-xs font-bold text-gray-500 dark:text-gray-400">Page {page.displayNum}</span>
-                      {page.keep ? (<div className="w-4 h-4 rounded-full border border-gray-300 dark:border-gray-600 flex items-center justify-center group-hover:border-blue-500"><div className="w-2 h-2 rounded-full bg-transparent group-hover:bg-blue-500"></div></div>) : (<div className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center"><X className="w-2.5 h-2.5 text-white stroke-[4]" /></div>)}
-                    </div>
-                    {!page.keep && (<div className="absolute inset-0 bg-red-500/10 backdrop-blur-[0.5px] flex flex-col items-center justify-center pointer-events-none"><div className="bg-red-600 text-white font-black text-xs px-2 py-1 rounded shadow flex items-center space-x-1"><Trash2 className="w-3 h-3" /><span>DELETING</span></div></div>)}
                   </div>
                 ))}
               </div>
@@ -3055,7 +3565,7 @@ export function FileUpload() {
               style={{
                 transform: `translate(${inspectPan.x}px, ${inspectPan.y}px) scale(${inspectZoom})`,
                 transformOrigin: 'center center',
-                filter: slidePreviewFilter(Boolean(activeModalFile.isDivider), modalInvertPreview)
+                filter: slidePreviewFilter(Boolean(activeModalFile.isDivider || inspectedPage.skipInvert), modalInvertPreview)
               }}
             />
 
