@@ -84,6 +84,54 @@ const PRINT_PRESETS = [
 ];
 
 const MM_TO_PT = 2.83464567;
+const PREFS_STORAGE_KEY = 'prepprint_smart_printer_prefs_v1';
+
+const DEFAULT_PRINT_PREFS = {
+  paperSize: 'a4',
+  nUp: 1,
+  orientation: 'portrait',
+  gridLayout: 'auto',
+  gutterMargin: 'none',
+  pageMargin: 10,
+  slideGap: 0,
+  showOutline: true,
+  outlineColor: '#000000',
+  invertColors: true,
+  whitenBg: true,
+  watermark: 'Optimized by PrepPrint.in'
+};
+
+function loadSavedPrintPrefs() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const validOrientations = ['portrait', 'landscape'];
+    const validGridLayouts = ['auto', 'vertical', 'horizontal'];
+    const validGutters = ['none', 'left', 'alternating'];
+    const hexOk = typeof parsed.outlineColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.outlineColor);
+
+    return {
+      paperSize: PAPER_SIZES[parsed.paperSize] ? parsed.paperSize : DEFAULT_PRINT_PREFS.paperSize,
+      nUp: PORTRAIT_GRID_MAP[Number(parsed.nUp)] ? Number(parsed.nUp) : DEFAULT_PRINT_PREFS.nUp,
+      orientation: validOrientations.includes(parsed.orientation) ? parsed.orientation : DEFAULT_PRINT_PREFS.orientation,
+      gridLayout: validGridLayouts.includes(parsed.gridLayout) ? parsed.gridLayout : DEFAULT_PRINT_PREFS.gridLayout,
+      gutterMargin: validGutters.includes(parsed.gutterMargin) ? parsed.gutterMargin : DEFAULT_PRINT_PREFS.gutterMargin,
+      pageMargin: Number.isFinite(Number(parsed.pageMargin)) ? Math.min(40, Math.max(0, Number(parsed.pageMargin))) : DEFAULT_PRINT_PREFS.pageMargin,
+      slideGap: Number.isFinite(Number(parsed.slideGap)) ? Math.min(30, Math.max(0, Number(parsed.slideGap))) : DEFAULT_PRINT_PREFS.slideGap,
+      showOutline: typeof parsed.showOutline === 'boolean' ? parsed.showOutline : DEFAULT_PRINT_PREFS.showOutline,
+      outlineColor: hexOk ? parsed.outlineColor : DEFAULT_PRINT_PREFS.outlineColor,
+      invertColors: typeof parsed.invertColors === 'boolean' ? parsed.invertColors : DEFAULT_PRINT_PREFS.invertColors,
+      whitenBg: typeof parsed.whitenBg === 'boolean' ? parsed.whitenBg : DEFAULT_PRINT_PREFS.whitenBg,
+      watermark: typeof parsed.watermark === 'string' ? parsed.watermark.slice(0, 80) : DEFAULT_PRINT_PREFS.watermark
+    };
+  } catch {
+    return null;
+  }
+}
 
 const stripPdfExt = (name) => (name || '').replace(/\.pdf$/i, '');
 
@@ -456,14 +504,22 @@ function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pag
 }
 
 export function FileUpload() {
+  const initialPrefsRef = useRef(undefined);
+  if (initialPrefsRef.current === undefined) {
+    initialPrefsRef.current = loadSavedPrintPrefs();
+  }
+  const initPrefs = initialPrefsRef.current || DEFAULT_PRINT_PREFS;
+
   const [files, setFiles] = useState([]);
+  const filesCountRef = useRef(0);
+  const [hasSavedPrefs, setHasSavedPrefs] = useState(Boolean(initialPrefsRef.current));
   const [isGlobalProcessing, setIsGlobalProcessing] = useState(false);
   const [isGameMinimized, setIsGameMinimized] = useState(false);
-  const [watermark, setWatermark] = useState('Optimized by PrepPrint.in');
+  const [watermark, setWatermark] = useState(initPrefs.watermark);
   const [isMerging, setIsMerging] = useState(false);
   const [mergedFilename, setMergedFilename] = useState('');
-  const [invertColors, setInvertColors] = useState(true);
-  const [whitenBg, setWhitenBg] = useState(true);
+  const [invertColors, setInvertColors] = useState(initPrefs.invertColors);
+  const [whitenBg, setWhitenBg] = useState(initPrefs.whitenBg);
   const [showFineTune, setShowFineTune] = useState(false);
 
   // Batch Intro/Outro cleaner flags
@@ -501,15 +557,15 @@ export function FileUpload() {
 
   const API_BASE = (import.meta.env.VITE_API_URL || 'https://prepprint.onrender.com').replace(/\/$/, '');
 
-  const [paperSize, setPaperSize] = useState('a4');
-  const [nUp, setNUp] = useState(1);
-  const [orientation, setOrientation] = useState('portrait');
-  const [gridLayout, setGridLayout] = useState('auto');
-  const [gutterMargin, setGutterMargin] = useState('none');
-  const [pageMargin, setPageMargin] = useState(10);
-  const [slideGap, setSlideGap] = useState(0);
-  const [showOutline, setShowOutline] = useState(true);
-  const [outlineColor, setOutlineColor] = useState('#000000');
+  const [paperSize, setPaperSize] = useState(initPrefs.paperSize);
+  const [nUp, setNUp] = useState(initPrefs.nUp);
+  const [orientation, setOrientation] = useState(initPrefs.orientation);
+  const [gridLayout, setGridLayout] = useState(initPrefs.gridLayout);
+  const [gutterMargin, setGutterMargin] = useState(initPrefs.gutterMargin);
+  const [pageMargin, setPageMargin] = useState(initPrefs.pageMargin);
+  const [slideGap, setSlideGap] = useState(initPrefs.slideGap);
+  const [showOutline, setShowOutline] = useState(initPrefs.showOutline);
+  const [outlineColor, setOutlineColor] = useState(initPrefs.outlineColor);
 
   const [pdfJsLoaded, setPdfJsLoaded] = useState(false);
   const [pageMaps, setPageMaps] = useState({});
@@ -555,6 +611,42 @@ export function FileUpload() {
   useEffect(() => { inspectZoomRef.current = inspectZoom; }, [inspectZoom]);
   useEffect(() => { inspectPanRef.current = inspectPan; }, [inspectPan]);
   useEffect(() => { autoSkipRef.current = { first: autoSkipFirst, last: autoSkipLast }; }, [autoSkipFirst, autoSkipLast]);
+  useEffect(() => { filesCountRef.current = files.length; }, [files.length]);
+
+  // Persist last-used print settings locally in browser (zero server overhead)
+  const prefsDidMountRef = useRef(false);
+  useEffect(() => {
+    if (!prefsDidMountRef.current) {
+      prefsDidMountRef.current = true;
+      return;
+    }
+    try {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({
+        paperSize, nUp, orientation, gridLayout, gutterMargin,
+        pageMargin, slideGap, showOutline, outlineColor,
+        invertColors, whitenBg, watermark
+      }));
+      setHasSavedPrefs(true);
+    } catch {}
+  }, [paperSize, nUp, orientation, gridLayout, gutterMargin, pageMargin, slideGap, showOutline, outlineColor, invertColors, whitenBg, watermark]);
+
+  const resetPrintPreferences = () => {
+    if (isGlobalProcessing) return;
+    setPaperSize(DEFAULT_PRINT_PREFS.paperSize);
+    setNUp(DEFAULT_PRINT_PREFS.nUp);
+    setOrientation(DEFAULT_PRINT_PREFS.orientation);
+    setGridLayout(DEFAULT_PRINT_PREFS.gridLayout);
+    setGutterMargin(DEFAULT_PRINT_PREFS.gutterMargin);
+    setPageMargin(DEFAULT_PRINT_PREFS.pageMargin);
+    setSlideGap(DEFAULT_PRINT_PREFS.slideGap);
+    setShowOutline(DEFAULT_PRINT_PREFS.showOutline);
+    setOutlineColor(DEFAULT_PRINT_PREFS.outlineColor);
+    setInvertColors(DEFAULT_PRINT_PREFS.invertColors);
+    setWhitenBg(DEFAULT_PRINT_PREFS.whitenBg);
+    setWatermark(DEFAULT_PRINT_PREFS.watermark);
+    try { window.localStorage.removeItem(PREFS_STORAGE_KEY); } catch {}
+    setHasSavedPrefs(false);
+  };
 
   useEffect(() => {
     // Silent wake-up ping to prevent Render cold starts
@@ -680,7 +772,7 @@ export function FileUpload() {
     setInsertTab(defaultTab);
     setInsertStagedItems([]);
     setInsertExtracting(false);
-    setInsertSkipInvert(true);
+    setInsertSkipInvert(false);
     setDivError('');
     setDivTitle('');
     setDivSubtitle('');
@@ -744,7 +836,14 @@ export function FileUpload() {
         }
       }
       if (newlyStaged.length > 0) {
-        setInsertStagedItems(prev => [...prev, ...newlyStaged]);
+        setInsertStagedItems(prev => {
+          if (prev.length === 0) {
+            const hasPdf = newlyStaged.some(item => item.type === 'pdf');
+            // Auto-invert PDFs (usually dark coaching slides); keep original colors for image-only uploads
+            setInsertSkipInvert(!hasPdf);
+          }
+          return [...prev, ...newlyStaged];
+        });
       }
     } finally {
       setInsertExtracting(false);
@@ -1090,6 +1189,7 @@ export function FileUpload() {
 
       if (showDividerModal && e.key === 'Escape') {
         setShowDividerModal(false);
+        setPageInsertTarget(null);
         return;
       }
 
@@ -1301,8 +1401,10 @@ export function FileUpload() {
   };
 
   const onDrop = useCallback(async (acceptedFiles) => {
+    const remainingSlots = Math.max(0, 25 - filesCountRef.current);
+    const filesToProcess = acceptedFiles.slice(0, remainingSlots);
     const newItems = [];
-    for (const file of acceptedFiles) {
+    for (const file of filesToProcess) {
       const id = `f_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
       const isImg = (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|bmp|gif|jfif)$/i.test(file.name);
@@ -1876,9 +1978,23 @@ export function FileUpload() {
             <Sparkles className="w-3.5 h-3.5 text-blue-500" />
             Quick Print Presets
           </span>
-          {activePresetId && (
-            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Preset Active</span>
-          )}
+          <div className="flex items-center gap-2">
+            {activePresetId && (
+              <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Preset Active</span>
+            )}
+            {hasSavedPrefs && (
+              <button
+                type="button"
+                disabled={isGlobalProcessing}
+                onClick={resetPrintPreferences}
+                title="Your last-used settings are restored automatically. Click to reset to defaults."
+                className="text-[10px] font-bold text-gray-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1 transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {PRINT_PRESETS.map(preset => {
@@ -2653,16 +2769,17 @@ export function FileUpload() {
         </div>
       )}
 
-      {/* Insert / Edit Custom Divider Page Modal */}
+      {/* Insert / Edit Custom Divider Page Modal (Native Bottom Sheet on Mobile) */}
       {showDividerModal && (
         <div
-          onClick={() => setShowDividerModal(false)}
-          className="fixed inset-0 z-[65] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => { setShowDividerModal(false); setPageInsertTarget(null); }}
+          className="fixed inset-0 z-[65] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4"
+            className="w-full max-w-lg max-h-[92vh] sm:max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border-t sm:border border-gray-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl p-4 sm:p-5 space-y-4"
           >
+            <div className="w-10 h-1 rounded-full bg-gray-300 dark:bg-slate-700 mx-auto sm:hidden" />
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
@@ -2829,7 +2946,7 @@ export function FileUpload() {
                       className="w-4 h-4 text-indigo-600 rounded"
                     />
                     <span className="text-xs font-semibold text-gray-700 dark:text-slate-200">
-                      Keep original colors (uncheck if inserting dark-mode slides)
+                      Keep original colors <span className="text-gray-400 font-normal">(auto-OFF for PDFs, auto-ON for images)</span>
                     </span>
                   </label>
                 </>
@@ -3233,26 +3350,36 @@ export function FileUpload() {
         </div>
       )}
 
-      {/* Visual Page Slicing & Ad/Slide Removal Modal */}
+      {/* Visual Page Slicing & Ad/Slide Removal Modal (Full-Height Sheet on Mobile) */}
       {activeModalFile && pageMaps[activeModalFile.id] && (
         <div
           onClick={closeSliceModal}
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl h-[85vh] bg-white dark:bg-gray-950 rounded-2xl flex flex-col shadow-2xl border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150"
+            className="w-full max-w-5xl h-[94vh] sm:h-[85vh] bg-white dark:bg-gray-950 rounded-t-2xl sm:rounded-2xl flex flex-col shadow-2xl border-t sm:border border-gray-100 dark:border-gray-800 overflow-hidden animate-in fade-in zoom-in duration-150"
           >
-            <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col gap-3 bg-gray-50 dark:bg-gray-900/50">
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Tap any ad or unwanted slide to remove · Keeping <span className="font-semibold text-blue-600">{currentModalPages.filter(p => p.keep).length}</span> · Removing <span className="font-semibold text-red-500">{currentModalPages.filter(p => !p.keep).length}</span>
-                  </p>
+            <div className="p-3 sm:p-4 border-b border-gray-200 dark:border-gray-800 flex flex-col gap-2.5 bg-gray-50 dark:bg-gray-900/50">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
+                    <p className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                      Tap slide to remove · Keeping <span className="font-semibold text-blue-600">{currentModalPages.filter(p => p.keep).length}</span> · Removing <span className="font-semibold text-red-500">{currentModalPages.filter(p => !p.keep).length}</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeSliceModal}
+                    title="Close"
+                    className="md:hidden p-1.5 rounded-lg bg-gray-200/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 flex-shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
-                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Range:</span></div>
+                <div className="flex items-center gap-1.5 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 overflow-x-auto">
+                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1 flex-shrink-0"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span className="hidden sm:inline">Range:</span></div>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -3260,7 +3387,7 @@ export function FileUpload() {
                     placeholder="From"
                     value={splitStart}
                     onChange={(e) => setSplitStart(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-12 sm:w-14 px-1.5 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500 flex-shrink-0"
                   />
                   <input
                     type="text"
@@ -3269,22 +3396,22 @@ export function FileUpload() {
                     placeholder="To"
                     value={splitEnd}
                     onChange={(e) => setSplitEnd(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    className="w-14 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500"
+                    className="w-12 sm:w-14 px-1.5 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 bg-transparent rounded text-gray-900 dark:text-white outline-none focus:border-blue-500 flex-shrink-0"
                   />
-                  <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors">Keep Range</button>
-                  <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors">Keep All</button>
+                  <button type="button" onClick={applyRangeSplit} className="px-2.5 py-1 text-xs font-bold text-white bg-blue-600 rounded hover:bg-blue-700 transition-colors whitespace-nowrap flex-shrink-0">Keep Range</button>
+                  <button type="button" onClick={keepAllPages} className="px-2.5 py-1 text-xs font-bold text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-800 rounded hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors whitespace-nowrap flex-shrink-0">Keep All</button>
                 </div>
-                <button onClick={closeSliceModal} className="px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow self-end md:self-auto">Apply &amp; Close</button>
+                <button onClick={closeSliceModal} className="hidden md:inline-flex px-4 py-2 bg-gray-900 text-white dark:bg-white dark:text-gray-900 font-bold rounded-lg text-sm shadow flex-shrink-0">Apply &amp; Close</button>
               </div>
 
-              {/* Quick Student Slicing Actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-800/70">
-                <div className="flex flex-wrap items-center gap-1.5">
+              {/* Quick Student Slicing Actions (Single-row swipeable on phone, wrapped on PC) */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-200/70 dark:border-gray-800/70">
+                <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto pb-0.5 flex-1">
                   <button
                     type="button"
                     onClick={() => openInsertBetweenPages(activeModalFile, 0, 'document')}
                     title="Insert a PDF, image, or divider page before Page 1"
-                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 flex items-center gap-1 transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 flex items-center gap-1 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Before P1</span>
@@ -3293,7 +3420,7 @@ export function FileUpload() {
                     type="button"
                     onClick={() => openInsertBetweenPages(activeModalFile, currentModalPages.length, 'document')}
                     title="Append any PDF, JPG, PNG, or divider page at the end"
-                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-300 dark:border-indigo-700 bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border border-indigo-300 dark:border-indigo-700 bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add PDF / Images</span>
@@ -3301,7 +3428,7 @@ export function FileUpload() {
                   <button
                     type="button"
                     onClick={skipCoverPage}
-                    className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border transition-colors ${
                       !isCoverKept
                         ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
                         : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
@@ -3313,7 +3440,7 @@ export function FileUpload() {
                     <button
                       type="button"
                       onClick={skipLastPage}
-                      className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border transition-colors ${
                         !isLastKept
                           ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
                           : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
@@ -3325,21 +3452,21 @@ export function FileUpload() {
                   <button
                     type="button"
                     onClick={invertPageSelection}
-                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
                   >
                     Invert Selection
                   </button>
                   <button
                     type="button"
                     onClick={() => keepOddOrEven('odd')}
-                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
                   >
                     Keep Odd
                   </button>
                   <button
                     type="button"
                     onClick={() => keepOddOrEven('even')}
-                    className="px-2.5 py-1 rounded-md text-xs font-bold border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-bold whitespace-nowrap flex-shrink-0 border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:border-blue-500 transition-colors"
                   >
                     Keep Even
                   </button>
@@ -3347,7 +3474,7 @@ export function FileUpload() {
                 <button
                   type="button"
                   onClick={() => setModalInvertPreview(!modalInvertPreview)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap flex-shrink-0 ${
                     modalInvertPreview
                       ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                       : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
@@ -3401,7 +3528,7 @@ export function FileUpload() {
                               e.stopPropagation();
                               openInsertBetweenPages(activeModalFile, pIdx + 1);
                             }}
-                            className="sm:hidden px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-black flex items-center gap-0.5"
+                            className="sm:hidden px-2 py-1 rounded-md bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-black flex items-center gap-0.5 active:scale-95 transition-transform"
                           >
                             <Plus className="w-3 h-3" />
                             <span>Add</span>
@@ -3427,6 +3554,23 @@ export function FileUpload() {
                   </div>
                 ))}
               </div>
+            </div>
+
+            {/* Sticky Thumb-Friendly Mobile Footer */}
+            <div className="md:hidden p-3 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 flex items-center justify-between gap-3">
+              <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                <span className="text-blue-600 dark:text-blue-400 font-bold">{currentModalPages.filter(p => p.keep).length}</span> kept
+                {currentModalPages.filter(p => !p.keep).length > 0 && (
+                  <> · <span className="text-red-500 font-bold">{currentModalPages.filter(p => !p.keep).length}</span> cut</>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeSliceModal}
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-md"
+              >
+                Apply &amp; Close
+              </button>
             </div>
           </div>
         </div>
