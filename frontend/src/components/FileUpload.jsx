@@ -31,7 +31,7 @@ const OUTLINE_PRESETS = [
 const PRINT_PRESETS = [
   {
     id: 'pw-4up',
-    label: 'PW Classic 4-Up',
+    label: '4-Up PW',
     hint: '4/page · Left spiral · Dark→Light',
     settings: {
       nUp: 4, orientation: 'portrait', gridLayout: 'auto',
@@ -41,7 +41,7 @@ const PRINT_PRESETS = [
   },
   {
     id: 'dense-6up',
-    label: 'Dense 6-Up Saver',
+    label: '6-Up Saver',
     hint: '6/page · Left spiral · Max ink save',
     settings: {
       nUp: 6, orientation: 'portrait', gridLayout: 'auto',
@@ -51,7 +51,7 @@ const PRINT_PRESETS = [
   },
   {
     id: 'micro-8up',
-    label: 'Micro 8-Up Sheet',
+    label: '8-Up Micro',
     hint: '8/page · Full width · Revision sheet',
     settings: {
       nUp: 8, orientation: 'portrait', gridLayout: 'auto',
@@ -61,7 +61,7 @@ const PRINT_PRESETS = [
   },
   {
     id: 'large-2up',
-    label: '2-Up Large Notes',
+    label: '2-Up Large',
     hint: '2/page · Easy reading · Left spiral',
     settings: {
       nUp: 2, orientation: 'portrait', gridLayout: 'auto',
@@ -71,7 +71,7 @@ const PRINT_PRESETS = [
   },
   {
     id: 'clean-1up',
-    label: '1-Up Clean Invert',
+    label: '1-Up Full',
     hint: 'Full slide · Landscape · Dark→Light',
     settings: {
       nUp: 1, orientation: 'landscape', gridLayout: 'auto',
@@ -1062,7 +1062,7 @@ export function FileUpload() {
 
   // Reusable Print Settings Panel (used cleanly in both Empty & Active Studio modes)
   const renderSettingsPanel = (isCompactHero = false) => (
-    <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 shadow-sm space-y-4">
+    <div className="bg-white dark:bg-slate-900/70 border border-gray-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4">
       {/* Quick Presets */}
       <div>
         <div className="flex items-center justify-between mb-2">
@@ -1074,7 +1074,7 @@ export function FileUpload() {
             <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Preset Active</span>
           )}
         </div>
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {PRINT_PRESETS.map(preset => {
             const isActive = activePresetId === preset.id;
             return (
@@ -1165,21 +1165,16 @@ export function FileUpload() {
         onClick={() => !isGlobalProcessing && invertColors && setWhitenBg(!whitenBg)}
         className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all ${
           !invertColors
-            ? 'opacity-45 pointer-events-none border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/50'
+            ? 'opacity-45 pointer-events-none border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/40'
             : whitenBg
-              ? 'cursor-pointer border-emerald-400/70 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
-              : 'cursor-pointer border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/30 hover:border-blue-400'
+              ? 'cursor-pointer border-emerald-500/40 dark:border-emerald-500/35 bg-emerald-50/60 dark:bg-emerald-950/25'
+              : 'cursor-pointer border-gray-200 dark:border-slate-800 bg-gray-50/60 dark:bg-slate-800/30 hover:border-blue-400'
         }`}
       >
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-bold text-gray-800 dark:text-white">Pure White Background</span>
-            {invertColors && whitenBg && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white">ON</span>
-            )}
-          </div>
-          <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-            Clears gray/navy tint from dark slides for cleaner, ink-free prints
+          <span className="block text-xs font-bold text-gray-800 dark:text-white">Pure White Background</span>
+          <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
+            Removes gray tint for ink-free prints
           </p>
         </div>
         <button
@@ -1487,35 +1482,26 @@ export function FileUpload() {
           ) : (
             <div
               {...getRootProps()}
-              className={`border-2 border-dashed rounded-2xl flex flex-col items-center justify-center px-6 py-10 sm:py-12 cursor-pointer transition-all ${
+              className={`border-2 border-dashed rounded-2xl flex flex-col items-center justify-center px-5 py-7 sm:py-10 cursor-pointer transition-all ${
                 isDragActive
-                  ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/20 scale-[1.01]'
-                  : 'border-blue-300 dark:border-blue-800/80 bg-gradient-to-b from-blue-50/50 to-white dark:from-blue-950/20 dark:to-gray-900 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-gray-800/50'
+                  ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/25 scale-[1.01]'
+                  : 'border-blue-300/80 dark:border-blue-800/70 bg-gradient-to-b from-blue-50/60 to-white dark:from-slate-900/80 dark:to-slate-900/50 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-slate-900/90'
               }`}
             >
               <input {...getInputProps()} />
-              <div className="w-12 h-12 rounded-2xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-3 shadow-sm">
+              <div className="w-11 h-11 rounded-2xl bg-blue-100 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-2.5">
                 <UploadCloud className="w-6 h-6" />
               </div>
-              <p className="text-base sm:text-lg font-bold text-gray-800 dark:text-white text-center">
-                Tap to select or drop lecture PDFs
+              <p className="text-base sm:text-lg font-bold text-gray-900 dark:text-white text-center">
+                Drop lecture PDFs here
               </p>
-              <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 text-center mt-1">
-                Up to 25 PDFs · Dark slides ➔ crisp printable white sheets
+              <p className="text-xs text-gray-500 dark:text-slate-400 text-center mt-1">
+                Up to 25 files · Dark slides ➔ crisp white print sheets
               </p>
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
-                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
-                  {nUp}-Up {selectedPaper.label}
-                </span>
-                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
-                  {invertColors ? (whitenBg ? 'Dark ➔ Pure White' : 'Dark ➔ Light ON') : 'Original Colors'}
-                </span>
-                {gutterMargin !== 'none' && (
-                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
-                    Spiral Margin
-                  </span>
-                )}
-              </div>
+              <span className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors">
+                <Plus className="w-4 h-4" />
+                Select PDF Files
+              </span>
             </div>
           )}
 
