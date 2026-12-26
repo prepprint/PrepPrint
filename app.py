@@ -212,7 +212,7 @@ def apply_inversion(page, render_rect, do_invert):
 def finalize_pdf_pages(
     out_doc, do_invert, custom_watermark, n_up,
     outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0),
-    page_margin=10, whiten_bg=False
+    page_margin=10, whiten_bg=False, whiten_rects=None
 ):
     # 1. Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
     if do_invert and hasattr(out_doc, "bake"):
@@ -220,8 +220,9 @@ def finalize_pdf_pages(
 
     # 2. Optional Pure-White Background (Ink Saver): 100% vector PDF ColorDodge lift (0 extra RAM, instant)
     #    Turns tinted/gray/cream/post-invert navy slide backgrounds into pure #FFFFFF while keeping black ink crisp.
-    if whiten_bg and outline_rects and hasattr(fitz, "PDF_BM_ColorDodge"):
-        for page_idx, rect in outline_rects:
+    target_whiten_rects = whiten_rects if whiten_rects is not None else outline_rects
+    if whiten_bg and target_whiten_rects and hasattr(fitz, "PDF_BM_ColorDodge"):
+        for page_idx, rect in target_whiten_rects:
             if 0 <= page_idx < len(out_doc):
                 annot = out_doc[page_idx].add_rect_annot(rect)
                 annot.set_border(width=0)
@@ -248,7 +249,7 @@ def process_pdf_pages(
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=0,
     show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
     current_rect_idx=0, new_page=None, active_grid_rects=None,
-    outline_rects=None
+    outline_rects=None, whiten_rects=None
 ):
 
     def create_new_page(ref_w, ref_h):
@@ -295,6 +296,8 @@ def process_pdf_pages(
         apply_inversion(new_page, render_rect, do_invert)
         if outline_rects is not None:
             outline_rects.append((new_page.number, render_rect))
+        if whiten_rects is not None and do_invert:
+            whiten_rects.append((new_page.number, render_rect))
 
         current_rect_idx += 1
         if current_rect_idx >= max_per_page:
@@ -324,8 +327,9 @@ def process_pdf_endpoint():
     paper_size = request.form.get('paper_size', 'a4')
     grid_layout = request.form.get('grid_layout', 'auto')
     gutter_type = request.form.get('gutter_margin', 'none')
-    do_invert = request.form.get('invert_colors', 'true') == 'true'
-    whiten_bg = request.form.get('whiten_bg', 'false') == 'true'
+    skip_invert = request.form.get('skip_invert', 'false') == 'true'
+    do_invert = (request.form.get('invert_colors', 'true') == 'true') and not skip_invert
+    whiten_bg = (request.form.get('whiten_bg', 'false') == 'true') and not skip_invert
     page_margin = max(0.0, min(40.0, float(request.form.get('page_margin', 10))))
     slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 0))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
@@ -401,9 +405,16 @@ def merge_pdfs_endpoint():
 
     temp_path = None
     out_doc = None
+    skip_invert_raw = request.form.get('skip_invert_indices', '')
+    skip_invert_set = {
+        int(tok.strip()) for tok in skip_invert_raw.split(',')
+        if tok.strip().isdigit()
+    }
+
     try:
         out_doc = fitz.open()
         outline_rects = []
+        whiten_rects = []
         global_rect_idx, global_active_page, global_grid_rects = 0, None, None
 
         for index, file in enumerate(files):
@@ -411,14 +422,15 @@ def merge_pdfs_endpoint():
             try:
                 page_map_str = page_maps[index] if index < len(page_maps) else ''
                 page_indices = parse_page_indices(page_map_str, len(doc))
+                file_do_invert = do_invert and (index not in skip_invert_set)
                 if page_indices:
                     global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
                         doc, page_indices, n_up, orientation, gutter_type, out_doc,
-                        paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
+                        paper_size=paper_size, do_invert=file_do_invert, page_margin=page_margin,
                         slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
                         grid_layout=grid_layout, current_rect_idx=global_rect_idx,
                         new_page=global_active_page, active_grid_rects=global_grid_rects,
-                        outline_rects=outline_rects
+                        outline_rects=outline_rects, whiten_rects=whiten_rects
                     )
             finally:
                 doc.close()
@@ -433,7 +445,7 @@ def merge_pdfs_endpoint():
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin, whiten_bg=whiten_bg
+            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")

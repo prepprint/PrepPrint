@@ -1,10 +1,12 @@
 import { useCallback, useState, useEffect, useRef, useMemo } from 'react';
 import { useDropzone } from 'react-dropzone';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
   UploadCloud, FileText, X, Loader2, CheckCircle, AlertCircle, Layers,
-  ChevronUp, ChevronDown, Eye, Trash2, Scissors, Zap, Pencil, Check,
+  ChevronUp, ChevronDown, Trash2, Scissors, Zap, Pencil, Check,
   ZoomIn, ZoomOut, RotateCcw, ChevronLeft, ChevronRight, GripVertical,
-  Sparkles, Maximize2, Sun, Moon, SlidersHorizontal, Plus, StopCircle, Gamepad2
+  Sparkles, Maximize2, Sun, Moon, SlidersHorizontal, Plus, StopCircle,
+  Gamepad2, FilePlus2, ImagePlus
 } from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
@@ -81,6 +83,8 @@ const PRINT_PRESETS = [
   }
 ];
 
+const MM_TO_PT = 2.83464567;
+
 const stripPdfExt = (name) => (name || '').replace(/\.pdf$/i, '');
 
 const sanitizeFilename = (name) =>
@@ -92,6 +96,283 @@ const sanitizeFilename = (name) =>
   ).trim();
 
 const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+
+// Keep text safe for PDF StandardFonts WinAnsi encoding
+const toPdfSafeText = (str) =>
+  (str || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '');
+
+function wrapTextLines(text, font, fontSize, maxWidth) {
+  const safe = toPdfSafeText(text);
+  const paragraphs = safe.split('\n');
+  const lines = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      lines.push('');
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(test, fontSize) <= maxWidth) {
+        current = test;
+      } else {
+        if (current) lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines;
+}
+
+async function normalizeImageToJpegDataUrl(fileOrDataUrl, maxDim = 1400) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const jpegUrl = canvas.toDataURL('image/jpeg', 0.88);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve({ jpegUrl, width: w, height: h });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => reject(new Error('Could not load image'));
+    if (typeof fileOrDataUrl === 'string') {
+      img.src = fileOrDataUrl;
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => { img.src = reader.result; };
+      reader.onerror = () => reject(new Error('Could not read image'));
+      reader.readAsDataURL(fileOrDataUrl);
+    }
+  });
+}
+
+async function buildDividerPdfAsset({ title, subtitle, style, pageW, pageH, imageDataUrl }) {
+  const safeW = clamp(Number(pageW) || 960, 140, 2835);
+  const safeH = clamp(Number(pageH) || 540, 140, 2835);
+
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([safeW, safeH]);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontReg = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+  // Pure white base
+  page.drawRectangle({ x: 0, y: 0, width: safeW, height: safeH, color: rgb(1, 1, 1) });
+
+  const padX = Math.max(28, safeW * 0.08);
+  const padY = Math.max(28, safeH * 0.08);
+  const contentW = safeW - padX * 2;
+
+  if (style === 'framed') {
+    page.drawRectangle({
+      x: padX * 0.55,
+      y: padY * 0.55,
+      width: safeW - padX * 1.1,
+      height: safeH - padY * 1.1,
+      borderColor: rgb(0.15, 0.25, 0.45),
+      borderWidth: 2
+    });
+    page.drawRectangle({
+      x: padX * 0.65,
+      y: padY * 0.65,
+      width: safeW - padX * 1.3,
+      height: safeH - padY * 1.3,
+      borderColor: rgb(0.75, 0.80, 0.88),
+      borderWidth: 0.75
+    });
+  } else {
+    // Subtle top accent bar
+    page.drawRectangle({
+      x: padX,
+      y: safeH - padY * 0.65,
+      width: Math.min(110, contentW * 0.28),
+      height: 4,
+      color: rgb(0.15, 0.39, 0.92)
+    });
+  }
+
+  const baseScale = Math.min(safeW, safeH) / 540;
+  const titleSize = clamp(Math.round(30 * baseScale), 16, 44);
+  const subSize = clamp(Math.round(15 * baseScale), 10, 22);
+
+  const titleLines = wrapTextLines(title || 'Section Divider', fontBold, titleSize, contentW).slice(0, 4);
+  const subLines = subtitle ? wrapTextLines(subtitle, fontReg, subSize, contentW).slice(0, 8) : [];
+
+  const titleLineH = titleSize * 1.25;
+  const subLineH = subSize * 1.4;
+  const textBlockH = titleLines.length * titleLineH + (subLines.length ? 12 + subLines.length * subLineH : 0);
+
+  let cursorY;
+  if (style === 'lined' || imageDataUrl) {
+    cursorY = safeH - padY - titleSize;
+  } else {
+    // Center vertically for minimal & framed cards without image
+    cursorY = safeH / 2 + textBlockH / 2 - titleSize * 0.75;
+  }
+
+  for (const line of titleLines) {
+    if (line) {
+      const lineW = fontBold.widthOfTextAtSize(line, titleSize);
+      const drawX = style === 'lined' ? padX : (safeW - lineW) / 2;
+      page.drawText(line, {
+        x: Math.max(padX, drawX),
+        y: cursorY,
+        size: titleSize,
+        font: fontBold,
+        color: rgb(0.08, 0.11, 0.18)
+      });
+    }
+    cursorY -= titleLineH;
+  }
+
+  if (subLines.length > 0) {
+    cursorY -= 6;
+    for (const line of subLines) {
+      if (line) {
+        const lineW = fontReg.widthOfTextAtSize(line, subSize);
+        const drawX = style === 'lined' ? padX : (safeW - lineW) / 2;
+        page.drawText(line, {
+          x: Math.max(padX, drawX),
+          y: cursorY,
+          size: subSize,
+          font: fontReg,
+          color: rgb(0.35, 0.40, 0.48)
+        });
+      }
+      cursorY -= subLineH;
+    }
+  }
+
+  // Optional embedded image below text
+  let loadedImgForThumb = null;
+  if (imageDataUrl) {
+    try {
+      const base64 = imageDataUrl.split(',')[1];
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const embeddedImg = await pdfDoc.embedJpg(bytes);
+      const availH = Math.max(60, cursorY - padY - 12);
+      const availW = contentW;
+      const scale = Math.min(availW / embeddedImg.width, availH / embeddedImg.height);
+      const drawW = embeddedImg.width * scale;
+      const drawH = embeddedImg.height * scale;
+      const imgX = (safeW - drawW) / 2;
+      const imgY = padY + (availH - drawH) / 2;
+      page.drawImage(embeddedImg, { x: imgX, y: imgY, width: drawW, height: drawH });
+      loadedImgForThumb = { dataUrl: imageDataUrl, x: imgX, y: imgY, w: drawW, h: drawH };
+    } catch (err) {
+      console.error('Divider image embed error:', err);
+    }
+  } else if (style === 'lined') {
+    const lineGap = clamp(Math.round(24 * baseScale), 16, 32);
+    let ly = cursorY - 14;
+    while (ly > padY + 8) {
+      page.drawLine({
+        start: { x: padX, y: ly },
+        end: { x: safeW - padX, y: ly },
+        thickness: 0.65,
+        color: rgb(0.82, 0.86, 0.91)
+      });
+      ly -= lineGap;
+    }
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  const cleanTitle = sanitizeFilename(title || 'Divider') || 'Divider';
+  const pdfFile = new File([pdfBytes], `Divider_${cleanTitle}.pdf`, { type: 'application/pdf' });
+
+  // Render an instant lightweight thumbnail on an offscreen canvas for Live Preview
+  const thumbScale = 260 / Math.max(safeW, safeH);
+  const tw = Math.max(60, Math.round(safeW * thumbScale));
+  const th = Math.max(60, Math.round(safeH * thumbScale));
+  const canvas = document.createElement('canvas');
+  canvas.width = tw;
+  canvas.height = th;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tw, th);
+
+  if (style === 'framed') {
+    ctx.strokeStyle = '#264073';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(tw * 0.05, th * 0.05, tw * 0.9, th * 0.9);
+  } else {
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(tw * 0.08, th * 0.06, Math.min(36, tw * 0.25), 3);
+  }
+
+  const tFont = Math.max(9, Math.round(titleSize * thumbScale));
+  const sFont = Math.max(7, Math.round(subSize * thumbScale));
+  ctx.fillStyle = '#141c2e';
+  ctx.font = `bold ${tFont}px sans-serif`;
+  ctx.textAlign = style === 'lined' ? 'left' : 'center';
+  const tx = style === 'lined' ? tw * 0.08 : tw / 2;
+  let ty = (style === 'lined' || imageDataUrl) ? th * 0.18 : th * 0.45;
+  titleLines.slice(0, 2).forEach((line) => {
+    ctx.fillText(line, tx, ty, tw * 0.84);
+    ty += tFont * 1.25;
+  });
+
+  if (subLines.length > 0) {
+    ctx.fillStyle = '#59667a';
+    ctx.font = `${sFont}px sans-serif`;
+    subLines.slice(0, 2).forEach((line) => {
+      ctx.fillText(line, tx, ty + 2, tw * 0.84);
+      ty += sFont * 1.3;
+    });
+  }
+
+  if (loadedImgForThumb) {
+    await new Promise((res) => {
+      const im = new Image();
+      im.onload = () => {
+        const dx = loadedImgForThumb.x * thumbScale;
+        const dw = loadedImgForThumb.w * thumbScale;
+        const dh = loadedImgForThumb.h * thumbScale;
+        const dy = th - (loadedImgForThumb.y * thumbScale) - dh;
+        ctx.drawImage(im, dx, dy, dw, dh);
+        res();
+      };
+      im.onerror = () => res();
+      im.src = loadedImgForThumb.dataUrl;
+    });
+  } else if (style === 'lined') {
+    ctx.strokeStyle = '#d1dbe8';
+    ctx.lineWidth = 1;
+    for (let y = ty + 10; y < th - 12; y += 11) {
+      ctx.beginPath();
+      ctx.moveTo(tw * 0.08, y);
+      ctx.lineTo(tw * 0.92, y);
+      ctx.stroke();
+    }
+  }
+
+  const thumbUrl = canvas.toDataURL('image/jpeg', 0.8);
+  canvas.width = 0;
+  canvas.height = 0;
+
+  return { pdfFile, thumbUrl, w: safeW, h: safeH };
+}
 
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
@@ -131,6 +412,25 @@ export function FileUpload() {
   const [invertColors, setInvertColors] = useState(true);
   const [whitenBg, setWhitenBg] = useState(true);
   const [showFineTune, setShowFineTune] = useState(false);
+
+  // Batch Intro/Outro cleaner flags
+  const [autoSkipFirst, setAutoSkipFirst] = useState(false);
+  const [autoSkipLast, setAutoSkipLast] = useState(false);
+  const autoSkipRef = useRef({ first: false, last: false });
+
+  // Editable Divider Page Modal state
+  const [showDividerModal, setShowDividerModal] = useState(false);
+  const [editingDividerId, setEditingDividerId] = useState(null);
+  const [divTitle, setDivTitle] = useState('');
+  const [divSubtitle, setDivSubtitle] = useState('');
+  const [divStyle, setDivStyle] = useState('minimal');
+  const [divSizeMode, setDivSizeMode] = useState('match');
+  const [divCustomWmm, setDivCustomWmm] = useState('210');
+  const [divCustomHmm, setDivCustomHmm] = useState('297');
+  const [divImageUrl, setDivImageUrl] = useState('');
+  const [divImageName, setDivImageName] = useState('');
+  const [divInsertAfter, setDivInsertAfter] = useState('end');
+  const [divSaving, setDivSaving] = useState(false);
 
   const [editingFileId, setEditingFileId] = useState(null);
   const [editingName, setEditingName] = useState('');
@@ -194,6 +494,7 @@ export function FileUpload() {
   useEffect(() => { sheetPanRef.current = sheetPan; }, [sheetPan]);
   useEffect(() => { inspectZoomRef.current = inspectZoom; }, [inspectZoom]);
   useEffect(() => { inspectPanRef.current = inspectPan; }, [inspectPan]);
+  useEffect(() => { autoSkipRef.current = { first: autoSkipFirst, last: autoSkipLast }; }, [autoSkipFirst, autoSkipLast]);
 
   useEffect(() => {
     // Silent wake-up ping to prevent Render cold starts
@@ -225,7 +526,7 @@ export function FileUpload() {
 
   const openSliceModal = (fileItem) => {
     setActiveModalFile(fileItem);
-    setModalInvertPreview(invertColors);
+    setModalInvertPreview(fileItem.isDivider ? false : invertColors);
     setLastClickedPageIdx(null);
     setInspectPageIdx(null);
     setInspectHighResUrl(null);
@@ -239,6 +540,179 @@ export function FileUpload() {
     if (activePdfDocRef.current.pdf) {
       try { activePdfDocRef.current.pdf.destroy(); } catch {}
       activePdfDocRef.current = { fileId: null, pdf: null };
+    }
+  };
+
+  // Batch Auto-Skip First / Last Page toggles across all non-divider PDFs
+  const toggleBatchSkipFirst = () => {
+    const next = !autoSkipFirst;
+    setAutoSkipFirst(next);
+    setPageMaps(prev => {
+      const updated = { ...prev };
+      files.forEach(f => {
+        if (f.isDivider) return;
+        const pages = updated[f.id];
+        if (!pages || pages.length < 2) return;
+        const copy = [...pages];
+        copy[0] = { ...copy[0], keep: !next };
+        updated[f.id] = copy;
+      });
+      return updated;
+    });
+  };
+
+  const toggleBatchSkipLast = () => {
+    const next = !autoSkipLast;
+    setAutoSkipLast(next);
+    setPageMaps(prev => {
+      const updated = { ...prev };
+      files.forEach(f => {
+        if (f.isDivider) return;
+        const pages = updated[f.id];
+        if (!pages || pages.length < 2) return;
+        const copy = [...pages];
+        copy[copy.length - 1] = { ...copy[copy.length - 1], keep: !next };
+        updated[f.id] = copy;
+      });
+      return updated;
+    });
+  };
+
+  // Open Divider Modal (Create new or Edit existing divider)
+  const openDividerModal = (existingItem = null) => {
+    if (existingItem && existingItem.dividerConfig) {
+      const c = existingItem.dividerConfig;
+      setEditingDividerId(existingItem.id);
+      setDivTitle(c.title || '');
+      setDivSubtitle(c.subtitle || '');
+      setDivStyle(c.style || 'minimal');
+      setDivSizeMode(c.sizeMode || 'match');
+      setDivCustomWmm(String(c.customWmm || '210'));
+      setDivCustomHmm(String(c.customHmm || '297'));
+      setDivImageUrl(c.imageDataUrl || '');
+      setDivImageName(c.imageName || '');
+      setDivInsertAfter('end');
+    } else {
+      setEditingDividerId(null);
+      setDivTitle('');
+      setDivSubtitle('');
+      setDivStyle('minimal');
+      setDivSizeMode('match');
+      setDivCustomWmm('210');
+      setDivCustomHmm('297');
+      setDivImageUrl('');
+      setDivImageName('');
+      setDivInsertAfter(files.length > 0 ? files[files.length - 1].id : 'end');
+    }
+    setShowDividerModal(true);
+  };
+
+  const handleDividerImageChange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const { jpegUrl } = await normalizeImageToJpegDataUrl(file, 1400);
+      setDivImageUrl(jpegUrl);
+      setDivImageName(file.name);
+    } catch (err) {
+      console.error('Could not load divider image:', err);
+    }
+    e.target.value = '';
+  };
+
+  const handleSaveDivider = async () => {
+    if (divSaving) return;
+    setDivSaving(true);
+    try {
+      // Determine target PDF dimensions in points
+      const firstLecturePdf = files.find(f => !f.isDivider && fileAspects[f.id]);
+      const matchedAspect = firstLecturePdf ? fileAspects[firstLecturePdf.id] : { w: 960, h: 540 };
+
+      let targetW = matchedAspect.w;
+      let targetH = matchedAspect.h;
+      if (divSizeMode === 'a4') {
+        targetW = 595.28;
+        targetH = 841.89;
+      } else if (divSizeMode === 'slide16x9') {
+        targetW = 960;
+        targetH = 540;
+      } else if (divSizeMode === 'custom') {
+        const wMm = clamp(parseFloat(divCustomWmm) || 210, 50, 1000);
+        const hMm = clamp(parseFloat(divCustomHmm) || 297, 50, 1000);
+        targetW = wMm * MM_TO_PT;
+        targetH = hMm * MM_TO_PT;
+      }
+
+      const finalTitle = divTitle.trim() || 'Chapter Divider';
+      const { pdfFile, thumbUrl, w, h } = await buildDividerPdfAsset({
+        title: finalTitle,
+        subtitle: divSubtitle.trim(),
+        style: divStyle,
+        pageW: targetW,
+        pageH: targetH,
+        imageDataUrl: divImageUrl || ''
+      });
+
+      const dividerConfig = {
+        title: finalTitle,
+        subtitle: divSubtitle.trim(),
+        style: divStyle,
+        sizeMode: divSizeMode,
+        customWmm: divCustomWmm,
+        customHmm: divCustomHmm,
+        imageDataUrl: divImageUrl || '',
+        imageName: divImageName || ''
+      };
+
+      const targetId = editingDividerId || `div_${Math.random().toString(36).substring(2, 9)}`;
+
+      setPageMaps(prev => ({
+        ...prev,
+        [targetId]: [{ index: 0, displayNum: 1, thumbnail: thumbUrl, keep: true }]
+      }));
+      setFileAspects(prev => ({ ...prev, [targetId]: { w, h } }));
+
+      if (editingDividerId) {
+        setFiles(prev => prev.map(f => (
+          f.id === editingDividerId
+            ? { ...f, file: pdfFile, customName: finalTitle, dividerConfig, status: 'idle', progress: 0, statusText: 'Waiting in queue...' }
+            : f
+        )));
+      } else {
+        const newItem = {
+          id: targetId,
+          file: pdfFile,
+          customName: finalTitle,
+          isDivider: true,
+          dividerConfig,
+          status: 'idle',
+          progress: 0,
+          statusText: 'Waiting in queue...'
+        };
+        setFiles(prev => {
+          if (prev.length >= 25) return prev;
+          const next = [...prev];
+          if (divInsertAfter === 'start') {
+            next.unshift(newItem);
+          } else if (divInsertAfter === 'end') {
+            next.push(newItem);
+          } else {
+            const idx = next.findIndex(item => item.id === divInsertAfter);
+            if (idx >= 0) next.splice(idx + 1, 0, newItem);
+            else next.push(newItem);
+          }
+          return next;
+        });
+        // Auto-enable Merge when inserting a divider so it combines cleanly into 1 PDF
+        setIsMerging(true);
+      }
+
+      setShowDividerModal(false);
+      setEditingDividerId(null);
+    } catch (err) {
+      console.error('Failed to build divider PDF:', err);
+    } finally {
+      setDivSaving(false);
     }
   };
 
@@ -349,9 +823,9 @@ export function FileUpload() {
     return () => el.removeEventListener('wheel', handleWheel);
   }, [showSheetLightbox]);
 
-  // Layered keyboard shortcuts (Inspector -> Sheet Lightbox -> Slice Modal)
+  // Layered keyboard shortcuts (Inspector -> Sheet Lightbox -> Divider Modal -> Slice Modal)
   useEffect(() => {
-    if (!activeModalFile && !showSheetLightbox) return;
+    if (!activeModalFile && !showSheetLightbox && !showDividerModal) return;
     const onKeyDown = (e) => {
       if (inspectPageIdx !== null && activeModalFile) {
         const total = (pageMaps[activeModalFile.id] || []).length;
@@ -383,6 +857,11 @@ export function FileUpload() {
         return;
       }
 
+      if (showDividerModal && e.key === 'Escape') {
+        setShowDividerModal(false);
+        return;
+      }
+
       if (showSheetLightbox) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -411,7 +890,7 @@ export function FileUpload() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeModalFile, inspectPageIdx, showSheetLightbox, pageMaps]);
+  }, [activeModalFile, inspectPageIdx, showSheetLightbox, showDividerModal, pageMaps]);
 
   // Exam Rage Canvas Mini-Game (pauses cleanly when minimized, touch-locked on mobile)
   useEffect(() => {
@@ -550,10 +1029,12 @@ export function FileUpload() {
         const pagesArray = [];
         for (let i = 1; i <= totalPages; i++) {
           const page = await pdf.getPage(i);
-          const viewport = page.getViewport({ scale: 0.35 });
           if (i === 1) {
-            setFileAspects(prev => ({ ...prev, [id]: { w: viewport.width, h: viewport.height } }));
+            // Store true unscaled PDF points so Divider "Match Uploaded PDF" uses exact dimensions
+            const trueVp = page.getViewport({ scale: 1.0 });
+            setFileAspects(prev => ({ ...prev, [id]: { w: trueVp.width, h: trueVp.height } }));
           }
+          const viewport = page.getViewport({ scale: 0.35 });
           const canvas = document.createElement('canvas');
           const context = canvas.getContext('2d');
           canvas.height = viewport.height;
@@ -562,7 +1043,13 @@ export function FileUpload() {
           const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
           canvas.width = 0;
           canvas.height = 0;
-          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep: true });
+
+          let keep = true;
+          if (totalPages >= 2) {
+            if (i === 1 && autoSkipRef.current.first) keep = false;
+            if (i === totalPages && autoSkipRef.current.last) keep = false;
+          }
+          pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep });
         }
         try { pdf.destroy(); } catch {}
         setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
@@ -577,7 +1064,7 @@ export function FileUpload() {
     const newFiles = acceptedFiles.map(file => {
       const id = Math.random().toString(36).substring(7);
       generateThumbnails(file, id);
-      return { id, file, customName: '', status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
+      return { id, file, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' };
     });
     setFiles(prev => [...prev, ...newFiles].slice(0, 25));
   }, [pdfJsLoaded]);
@@ -646,12 +1133,15 @@ export function FileUpload() {
   const handleClearQueue = () => {
     closeSliceModal();
     setShowSheetLightbox(false);
+    setShowDividerModal(false);
     setFiles([]);
     setPageMaps({});
     setFileAspects({});
     setMergedFilename('');
     setEditingFileId(null);
     setEditingName('');
+    setAutoSkipFirst(false);
+    setAutoSkipLast(false);
   };
 
   const moveFile = (index, direction) => {
@@ -725,6 +1215,17 @@ export function FileUpload() {
     });
   };
 
+  const skipLastPage = () => {
+    if (!activeModalFile) return;
+    setPageMaps(prev => {
+      const currentPages = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      if (currentPages.length < 2) return prev;
+      const last = currentPages.length - 1;
+      currentPages[last] = { ...currentPages[last], keep: !currentPages[last].keep };
+      return { ...prev, [activeModalFile.id]: currentPages };
+    });
+  };
+
   const invertPageSelection = () => {
     if (!activeModalFile) return;
     setPageMaps(prev => {
@@ -762,7 +1263,7 @@ export function FileUpload() {
     )));
   };
 
-  const processSingleFile = async (fileId, currentFile, customName, signal) => {
+  const processSingleFile = async (fileId, currentFile, customName, isDivider, signal) => {
     const updateFile = (updates) => setFiles(prev => prev.map(f => f.id === fileId ? { ...f, ...updates } : f));
 
     const filePages = pageMaps[fileId];
@@ -785,6 +1286,7 @@ export function FileUpload() {
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
     formData.append('whiten_bg', invertColors && whitenBg);
+    formData.append('skip_invert', isDivider ? 'true' : 'false');
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -843,7 +1345,11 @@ export function FileUpload() {
     setFiles(prev => prev.map(f => ({ ...f, status: 'processing', progress: 15, statusText: 'Processing...' })));
 
     const formData = new FormData();
-    files.forEach(f => formData.append('files', f.file));
+    const skipInvertIndices = [];
+    files.forEach((f, idx) => {
+      formData.append('files', f.file);
+      if (f.isDivider) skipInvertIndices.push(idx);
+    });
     formData.append('watermark', watermark);
     formData.append('paper_size', paperSize);
     formData.append('n_up', nUp);
@@ -852,6 +1358,7 @@ export function FileUpload() {
     formData.append('gutter_margin', gutterMargin);
     formData.append('invert_colors', invertColors);
     formData.append('whiten_bg', invertColors && whitenBg);
+    formData.append('skip_invert_indices', skipInvertIndices.join(','));
     formData.append('page_margin', pageMargin);
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
@@ -917,7 +1424,7 @@ export function FileUpload() {
       for (let i = 0; i < files.length; i++) {
         if (isCancelledRef.current) break;
         if (shouldReprocessAll || files[i].status === 'idle' || files[i].status === 'error') {
-          await processSingleFile(files[i].id, files[i].file, files[i].customName, controller.signal);
+          await processSingleFile(files[i].id, files[i].file, files[i].customName, Boolean(files[i].isDivider), controller.signal);
         }
       }
     }
@@ -928,6 +1435,7 @@ export function FileUpload() {
   };
 
   const hasFiles = files.length > 0;
+  const hasRealPdfs = files.some(f => !f.isDivider);
   const allCompleted = hasFiles && files.every(f => f.status === 'success');
 
   const selectedPaper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
@@ -936,7 +1444,8 @@ export function FileUpload() {
   const isLandscapePreview = orientation === 'landscape';
   const sheetW = isLandscapePreview ? selectedPaper.h : selectedPaper.w;
   const sheetH = isLandscapePreview ? selectedPaper.w : selectedPaper.h;
-  const activeAspect = (files[0] && fileAspects[files[0].id]) || { w: 16, h: 9 };
+  const firstAspectHolder = files.find(f => !f.isDivider && fileAspects[f.id]) || files[0];
+  const activeAspect = (firstAspectHolder && fileAspects[firstAspectHolder.id]) || { w: 16, h: 9 };
   const [previewRows, previewCols] = resolveGridDimensions(
     nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, activeAspect.w, activeAspect.h
   );
@@ -961,7 +1470,7 @@ export function FileUpload() {
       if (!pages) continue;
       for (const p of pages) {
         if (p.keep) {
-          collected.push(p);
+          collected.push({ ...p, isDivider: Boolean(f.isDivider) });
           if (collected.length >= nUp) return collected;
         }
       }
@@ -982,6 +1491,14 @@ export function FileUpload() {
   const currentModalPages = activeModalFile ? (pageMaps[activeModalFile.id] || []) : [];
   const inspectedPage = inspectPageIdx !== null ? currentModalPages[inspectPageIdx] : null;
   const isCoverKept = currentModalPages.length > 0 ? currentModalPages[0].keep : true;
+  const isLastKept = currentModalPages.length > 1 ? currentModalPages[currentModalPages.length - 1].keep : true;
+
+  const slidePreviewFilter = (isDivider = false, useInvert = invertColors) => {
+    if (isDivider || !useInvert) return 'none';
+    return whitenBg
+      ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)'
+      : 'invert(1) hue-rotate(180deg)';
+  };
 
   // Pointer drag handlers for Inspector Lightbox
   const handleInspectPointerDown = (e) => {
@@ -1060,7 +1577,7 @@ export function FileUpload() {
     sheetDragRef.current.active = false;
   };
 
-  // Reusable Print Settings Panel (used cleanly in both Empty & Active Studio modes)
+  // Reusable Print Settings Panel
   const renderSettingsPanel = (isCompactHero = false) => (
     <div className="bg-white dark:bg-slate-900/70 border border-gray-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-4">
       {/* Quick Presets */}
@@ -1160,7 +1677,7 @@ export function FileUpload() {
         </div>
       </div>
 
-      {/* Pure White Background Toggle (removes dark-gray tint on inverted slides) */}
+      {/* Pure White Background Toggle */}
       <div
         onClick={() => !isGlobalProcessing && invertColors && setWhitenBg(!whitenBg)}
         className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all ${
@@ -1320,7 +1837,7 @@ export function FileUpload() {
 
   // Reusable Live Print Sheet Preview Card
   const renderLiveSheetPreview = () => (
-    <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-gray-200 dark:border-slate-800">
+    <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800">
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -1329,7 +1846,7 @@ export function FileUpload() {
             </h4>
             {invertColors && (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
-                Ink Saver ON
+                {whitenBg ? 'Pure White BG' : 'Ink Saver ON'}
               </span>
             )}
           </div>
@@ -1450,7 +1967,7 @@ export function FileUpload() {
                       src={realSlide.thumbnail}
                       alt={`Slide ${realSlide.displayNum}`}
                       className="w-full h-full object-contain pointer-events-none"
-                      style={{ filter: invertColors ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
+                      style={{ filter: slidePreviewFilter(realSlide.isDivider, invertColors) }}
                     />
                   ) : (
                     <span className="text-[8px] font-black text-blue-600/70">{idx + 1}</span>
@@ -1471,7 +1988,7 @@ export function FileUpload() {
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-4 sm:mt-6 px-4 pb-8">
-      {/* EMPTY STATE: Upload-First Hero (zero scroll on phone, calm & focused on PC) */}
+      {/* EMPTY STATE: Upload-First Hero */}
       {!hasFiles ? (
         <div className="space-y-4">
           {!pdfJsLoaded ? (
@@ -1513,29 +2030,73 @@ export function FileUpload() {
           {/* Left Column (PC) / Top Section (Mobile): Queue + Live Sheet Preview + Primary CTA */}
           <div className="lg:col-span-7 space-y-4">
             {/* Uploaded PDF Queue Card */}
-            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 shadow-sm transition-colors">
-              <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="bg-white dark:bg-slate-900/70 border border-gray-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm transition-colors">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-gray-800 dark:text-white">
                     Lecture Queue ({files.length}/25)
                   </h3>
                   {totalKeptPages > 0 && (
-                    <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400">
+                    <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">
                       · {totalKeptPages} pages
                     </span>
                   )}
                 </div>
                 {files.length < 25 && pdfJsLoaded && !isGlobalProcessing && (
-                  <div
-                    {...getRootProps()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer transition-colors"
-                  >
-                    <input {...getInputProps()} />
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add PDFs</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openDividerModal(null)}
+                      title="Insert a custom chapter divider or notes page between PDFs"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-900/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-200/70 dark:border-indigo-800/60 transition-colors"
+                    >
+                      <FilePlus2 className="w-3.5 h-3.5" />
+                      <span>Divider</span>
+                    </button>
+                    <div
+                      {...getRootProps()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200/70 dark:border-blue-800/60 cursor-pointer transition-colors"
+                    >
+                      <input {...getInputProps()} />
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add PDFs</span>
+                    </div>
                   </div>
                 )}
               </div>
+
+              {/* Quick 1-Tap Intro/Outro Cleaner for Coaching PDFs */}
+              {hasRealPdfs && !isGlobalProcessing && (
+                <div className="mb-3 flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-gray-100 dark:border-slate-800">
+                  <span className="text-[11px] font-semibold text-gray-500 dark:text-slate-400 mr-1">
+                    Quick Clean:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={toggleBatchSkipFirst}
+                    title="Skip Page 1 (teacher intro/cover) on all PDFs"
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                      autoSkipFirst
+                        ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
+                        : 'bg-gray-50 dark:bg-slate-800/60 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-blue-400'
+                    }`}
+                  >
+                    {autoSkipFirst ? '✓ Skipping Page 1' : 'Skip Page 1 (Intro)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleBatchSkipLast}
+                    title="Skip last page (Thank You slide) on all PDFs"
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                      autoSkipLast
+                        ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
+                        : 'bg-gray-50 dark:bg-slate-800/60 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-blue-400'
+                    }`}
+                  >
+                    {autoSkipLast ? '✓ Skipping Last Page' : 'Skip Last (Thank You)'}
+                  </button>
+                </div>
+              )}
 
               {files.length > 1 && (
                 <div className="mb-3 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-2.5">
@@ -1570,7 +2131,7 @@ export function FileUpload() {
                   const pagesData = pageMaps[f.id] || [];
                   const excludedCount = pagesData.filter(p => !p.keep).length;
                   const isEditingThis = editingFileId === f.id;
-                  const displayName = f.customName ? `${f.customName}.pdf` : f.file.name;
+                  const displayName = f.customName ? (f.isDivider ? f.customName : `${f.customName}.pdf`) : f.file.name;
                   const canDrag = files.length > 1 && !isGlobalProcessing && f.status !== 'processing' && !isEditingThis;
                   const isDragTarget = dragOverFileIdx === index && draggedFileIdx !== null && draggedFileIdx !== index;
 
@@ -1598,18 +2159,24 @@ export function FileUpload() {
                         isDragTarget
                           ? 'border-blue-500 ring-2 ring-blue-500/30 bg-blue-50/50 dark:bg-blue-900/20'
                           : draggedFileIdx === index
-                            ? 'opacity-50 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/30'
-                            : 'border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/30'
+                            ? 'opacity-50 border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/30'
+                            : f.isDivider
+                              ? 'border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20'
+                              : 'border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-800/35'
                       }`}
                     >
-                      <div className="flex justify-between items-center gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div className="flex items-center space-x-2 overflow-hidden flex-1 min-w-0">
                           {files.length > 1 && (
                             <GripVertical
                               className={`w-4 h-4 flex-shrink-0 text-gray-400 hidden sm:block ${canDrag ? 'cursor-grab active:cursor-grabbing hover:text-blue-500' : 'opacity-30'}`}
                             />
                           )}
-                          <FileText className={`w-4 h-4 sm:w-5 sm:h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
+                          {f.isDivider ? (
+                            <FilePlus2 className="w-4 h-4 sm:w-5 sm:h-5 flex-shrink-0 text-indigo-500" />
+                          ) : (
+                            <FileText className={`w-4 h-4 sm:w-5 sm:h-5 flex-shrink-0 ${f.status === 'success' ? 'text-green-500' : 'text-blue-500'}`} />
+                          )}
                           <div className="flex flex-col min-w-0 flex-1">
                             {isEditingThis ? (
                               <div className="flex items-center gap-1.5">
@@ -1642,14 +2209,18 @@ export function FileUpload() {
                             ) : (
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span
-                                  onClick={() => f.status !== 'processing' && !isGlobalProcessing && startRenaming(f)}
-                                  title="Click to rename output file"
-                                  className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                                  onClick={() => f.status !== 'processing' && !isGlobalProcessing && (f.isDivider ? openDividerModal(f) : startRenaming(f))}
+                                  title={f.isDivider ? 'Click to edit divider page' : 'Click to rename output file'}
+                                  className="text-xs sm:text-sm font-medium text-gray-800 dark:text-gray-200 truncate cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
                                 >
                                   <span className="font-bold mr-1.5 text-gray-400">{index + 1}.</span>
                                   {displayName}
                                 </span>
-                                {f.customName && (
+                                {f.isDivider ? (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 flex-shrink-0">
+                                    Divider
+                                  </span>
+                                ) : f.customName && (
                                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex-shrink-0">
                                     Renamed
                                   </span>
@@ -1658,26 +2229,54 @@ export function FileUpload() {
                             )}
                             {pagesData.length > 0 && (
                               <span className="text-[11px] text-gray-400 mt-0.5">
-                                {pagesData.length} pages {excludedCount > 0 && `(${excludedCount} sliced out)`}
+                                {f.isDivider
+                                  ? 'Custom separator page · Won\'t invert'
+                                  : `${pagesData.length} pages${excludedCount > 0 ? ` · ${excludedCount} removed` : ''}`}
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex items-center space-x-0.5 sm:space-x-1 flex-shrink-0">
+                        <div className="flex items-center justify-between sm:justify-end gap-1 flex-shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-gray-200/60 dark:border-slate-700/50">
                           {f.status !== 'processing' && !isGlobalProcessing && (
                             <>
-                              {!isEditingThis && (
-                                <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
+                              {f.isDivider ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDividerModal(f)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 dark:hover:bg-indigo-900/60 transition-colors"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit Page</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openSliceModal(f)}
+                                  title="Visually remove ads, cover, or unwanted pages"
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                    excludedCount > 0
+                                      ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                                      : 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800/70 hover:bg-blue-50 dark:hover:bg-blue-900/30'
+                                  }`}
+                                >
+                                  <Scissors className="w-3 h-3" />
+                                  <span>{excludedCount > 0 ? `Slice (${excludedCount} cut)` : 'Slice Pages'}</span>
+                                </button>
                               )}
-                              <button onClick={() => openSliceModal(f)} title="Slice & Inspect Pages" className="p-1.5 rounded text-gray-500 dark:text-gray-300 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Eye className="w-4 h-4" /></button>
-                              {files.length > 1 && (
-                                <>
-                                  <button onClick={() => moveFile(index, 'up')} disabled={index === 0} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-4 h-4" /></button>
-                                  <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-4 h-4" /></button>
-                                </>
-                              )}
-                              <button onClick={() => removeFile(f.id)} title="Remove file" className="p-1 text-gray-400 hover:text-red-500 transition-colors"><X className="w-4 h-4" /></button>
+
+                              <div className="flex items-center space-x-0.5">
+                                {!f.isDivider && !isEditingThis && (
+                                  <button onClick={() => startRenaming(f)} title="Rename output file" className="p-1.5 rounded text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"><Pencil className="w-3.5 h-3.5" /></button>
+                                )}
+                                {files.length > 1 && (
+                                  <>
+                                    <button onClick={() => moveFile(index, 'up')} disabled={index === 0} title="Move up" className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronUp className="w-4 h-4" /></button>
+                                    <button onClick={() => moveFile(index, 'down')} disabled={index === files.length - 1} title="Move down" className="p-1 text-gray-400 hover:text-blue-500 disabled:opacity-30"><ChevronDown className="w-4 h-4" /></button>
+                                  </>
+                                )}
+                                <button onClick={() => removeFile(f.id)} title="Remove" className="p-1 text-gray-400 hover:text-red-500 transition-colors"><X className="w-4 h-4" /></button>
+                              </div>
                             </>
                           )}
                           {f.status === 'processing' && <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />}
@@ -1705,7 +2304,7 @@ export function FileUpload() {
             {/* Live Print Sheet Preview */}
             {renderLiveSheetPreview()}
 
-            {/* Desktop Primary CTA (Mobile gets sticky bar below so it's always reachable) */}
+            {/* Desktop Primary CTA */}
             <div className="hidden lg:flex gap-3">
               <button
                 onClick={handleProcessAll}
@@ -1733,7 +2332,7 @@ export function FileUpload() {
 
           {/* Mobile Sticky Bottom Action Bar */}
           <div className="lg:hidden sticky bottom-3 z-30 col-span-1">
-            <div className="bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border border-gray-200 dark:border-gray-800 rounded-2xl p-2.5 shadow-xl flex items-center gap-2">
+            <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-gray-200 dark:border-slate-800 rounded-2xl p-2.5 shadow-xl flex items-center gap-2">
               <button
                 onClick={handleProcessAll}
                 disabled={isGlobalProcessing || files.length === 0}
@@ -1746,9 +2345,184 @@ export function FileUpload() {
                 onClick={handleClearQueue}
                 disabled={isGlobalProcessing || files.length === 0}
                 title="Clear Queue"
-                className="p-3 font-bold rounded-xl transition-all border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                className="p-3 font-bold rounded-xl transition-all border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-300 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
               >
                 <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Insert / Edit Custom Divider Page Modal */}
+      {showDividerModal && (
+        <div
+          onClick={() => setShowDividerModal(false)}
+          className="fixed inset-0 z-[65] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <FilePlus2 className="w-4 h-4 text-indigo-500" />
+                  {editingDividerId ? 'Edit Divider Page' : 'Insert Divider / Notes Page'}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
+                  Stays pure white with original image colors even when Dark ➔ Light is ON
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDividerModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Heading / Chapter Title</label>
+                <input
+                  type="text"
+                  value={divTitle}
+                  onChange={(e) => setDivTitle(e.target.value)}
+                  placeholder="e.g., Lecture 04 — Electrostatics"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Subtitle / Short Notes (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={divSubtitle}
+                  onChange={(e) => setDivSubtitle(e.target.value)}
+                  placeholder="e.g., Important derivations, PYQ formulas, NCERT highlights..."
+                  className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Page Style</label>
+                  <select
+                    value={divStyle}
+                    onChange={(e) => setDivStyle(e.target.value)}
+                    className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="minimal">Minimal Clean</option>
+                    <option value="framed">Framed Chapter Card</option>
+                    <option value="lined">Lined Notes Page</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Page Size</label>
+                  <select
+                    value={divSizeMode}
+                    onChange={(e) => setDivSizeMode(e.target.value)}
+                    className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="match">Match Uploaded PDF (Default)</option>
+                    <option value="a4">A4 Portrait (210 × 297 mm)</option>
+                    <option value="slide16x9">16:9 Slide (Widescreen)</option>
+                    <option value="custom">Custom Size (mm)</option>
+                  </select>
+                </div>
+              </div>
+
+              {divSizeMode === 'custom' && (
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-gray-50 dark:bg-slate-800/50 border border-gray-200 dark:border-slate-700">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Width (mm)</label>
+                    <input
+                      type="number"
+                      min="50"
+                      max="1000"
+                      value={divCustomWmm}
+                      onChange={(e) => setDivCustomWmm(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Height (mm)</label>
+                    <input
+                      type="number"
+                      min="50"
+                      max="1000"
+                      value={divCustomHmm}
+                      onChange={(e) => setDivCustomHmm(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Image */}
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Optional Image (Diagram / Formula / Logo)</label>
+                {divImageUrl ? (
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/40">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img src={divImageUrl} alt="Divider attachment" className="w-10 h-10 object-cover rounded-lg border border-gray-200 dark:border-slate-700" />
+                      <span className="text-xs font-medium text-gray-700 dark:text-slate-200 truncate">{divImageName || 'Attached image'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setDivImageUrl(''); setDivImageName(''); }}
+                      className="px-2 py-1 rounded-md text-xs font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-gray-300 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/30 hover:border-indigo-500 cursor-pointer text-xs font-semibold text-gray-600 dark:text-slate-300 transition-colors">
+                    <ImagePlus className="w-4 h-4 text-indigo-500" />
+                    <span>Add JPG / PNG Image (Optional)</span>
+                    <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleDividerImageChange} className="sr-only" />
+                  </label>
+                )}
+              </div>
+
+              {!editingDividerId && files.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-slate-300 mb-1">Insert Position</label>
+                  <select
+                    value={divInsertAfter}
+                    onChange={(e) => setDivInsertAfter(e.target.value)}
+                    className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="start">At the very beginning (Cover)</option>
+                    {files.map((item, idx) => (
+                      <option key={item.id} value={item.id}>
+                        After {idx + 1}. {item.customName || item.file.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowDividerModal(false)}
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={divSaving}
+                onClick={handleSaveDivider}
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {divSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{editingDividerId ? 'Save Changes' : 'Insert Divider Page'}</span>
               </button>
             </div>
           </div>
@@ -1809,7 +2583,7 @@ export function FileUpload() {
         </div>
       )}
 
-      {/* Minimized Background Processing Banner (when user hides Exam Rage) */}
+      {/* Minimized Background Processing Banner */}
       {isGlobalProcessing && isGameMinimized && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md bg-slate-900 text-white border border-slate-700 rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1977,7 +2751,7 @@ export function FileUpload() {
                             src={realSlide.thumbnail}
                             alt={`Slide ${realSlide.displayNum}`}
                             className="w-full h-full object-contain pointer-events-none"
-                            style={{ filter: invertColors ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
+                            style={{ filter: slidePreviewFilter(realSlide.isDivider, invertColors) }}
                           />
                         ) : (
                           <span className="text-sm font-black text-blue-500/60">Slide {idx + 1}</span>
@@ -2000,7 +2774,7 @@ export function FileUpload() {
         </div>
       )}
 
-      {/* Page Slicing & Slide Inspection Modal */}
+      {/* Visual Page Slicing & Ad/Slide Removal Modal */}
       {activeModalFile && pageMaps[activeModalFile.id] && (
         <div
           onClick={closeSliceModal}
@@ -2015,11 +2789,11 @@ export function FileUpload() {
                 <div className="min-w-0">
                   <h3 className="text-base font-bold text-gray-900 dark:text-white truncate">{activeModalFile.customName ? `${activeModalFile.customName}.pdf` : activeModalFile.file.name}</h3>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                    Keeping <span className="font-semibold text-blue-600">{currentModalPages.filter(p => p.keep).length}</span> pages · Deleting <span className="font-semibold text-red-500">{currentModalPages.filter(p => !p.keep).length}</span> pages · <span className="text-gray-400">Shift+Click for range</span>
+                    Tap any ad or unwanted slide to remove · Keeping <span className="font-semibold text-blue-600">{currentModalPages.filter(p => p.keep).length}</span> · Removing <span className="font-semibold text-red-500">{currentModalPages.filter(p => !p.keep).length}</span>
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-gray-900 p-1.5 rounded-lg border border-gray-200 dark:border-gray-800 self-start md:self-auto">
-                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Slice:</span></div>
+                  <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium pl-1"><Scissors className="w-3.5 h-3.5 text-blue-500" /><span>Range:</span></div>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -2056,8 +2830,21 @@ export function FileUpload() {
                         : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
                     }`}
                   >
-                    {isCoverKept ? 'Skip Cover (P1)' : 'Restore Cover (P1)'}
+                    {isCoverKept ? 'Skip P1 (Intro)' : 'Restore P1'}
                   </button>
+                  {currentModalPages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={skipLastPage}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold border transition-colors ${
+                        !isLastKept
+                          ? 'bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border-red-300 dark:border-red-800'
+                          : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-700 hover:border-blue-500'
+                      }`}
+                    >
+                      {isLastKept ? 'Skip Last (Outro)' : 'Restore Last'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={invertPageSelection}
@@ -2119,7 +2906,7 @@ export function FileUpload() {
                         src={page.thumbnail}
                         alt={`Page ${page.displayNum}`}
                         className="max-h-full max-w-full object-contain pointer-events-none"
-                        style={{ filter: modalInvertPreview ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none' }}
+                        style={{ filter: slidePreviewFilter(Boolean(activeModalFile.isDivider), modalInvertPreview) }}
                       />
                     </div>
                     <div className="p-2 border-t border-gray-100 dark:border-gray-800 flex justify-between items-center bg-gray-50 dark:bg-gray-900">
@@ -2268,7 +3055,7 @@ export function FileUpload() {
               style={{
                 transform: `translate(${inspectPan.x}px, ${inspectPan.y}px) scale(${inspectZoom})`,
                 transformOrigin: 'center center',
-                filter: modalInvertPreview ? (whitenBg ? 'invert(1) hue-rotate(180deg) brightness(1.12) contrast(1.08)' : 'invert(1) hue-rotate(180deg)') : 'none'
+                filter: slidePreviewFilter(Boolean(activeModalFile.isDivider), modalInvertPreview)
               }}
             />
 
