@@ -605,7 +605,7 @@ def process_pdf_endpoint():
     page_num_style = request.form.get('page_num_style', 'none')
     page_num_pos = request.form.get('page_num_pos', 'auto')
     try:
-        page_num_start = max(1, int(request.form.get('page_num_start', 1)))
+        page_num_start = min(99999, max(1, int(request.form.get('page_num_start', 1))))
     except ValueError:
         page_num_start = 1
     page_rotations = parse_json_dict(request.form.get('page_rotations', ''))
@@ -615,7 +615,12 @@ def process_pdf_endpoint():
     doc = None
     out_doc = None
     try:
-        doc = fitz.open(stream=file.read(), filetype="pdf")
+        raw_bytes = file.read()
+        if not raw_bytes:
+            return jsonify({"error": "Uploaded PDF file is empty."}), 400
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        if getattr(doc, "needs_pass", False):
+            return jsonify({"error": "This PDF is password-protected. Please unlock it first before uploading."}), 400
         page_indices = parse_page_indices(pages_to_keep_str, len(doc))
         if not page_indices:
             return jsonify({"error": "No valid pages selected to process."}), 400
@@ -696,7 +701,7 @@ def merge_pdfs_endpoint():
     page_num_style = request.form.get('page_num_style', 'none')
     page_num_pos = request.form.get('page_num_pos', 'auto')
     try:
-        page_num_start = max(1, int(request.form.get('page_num_start', 1)))
+        page_num_start = min(99999, max(1, int(request.form.get('page_num_start', 1))))
     except ValueError:
         page_num_start = 1
 
@@ -718,7 +723,13 @@ def merge_pdfs_endpoint():
         global_rect_idx, global_active_page, global_grid_rects = 0, None, None
 
         for index, file in enumerate(files):
-            doc = fitz.open(stream=file.read(), filetype="pdf")
+            raw_bytes = file.read()
+            if not raw_bytes:
+                return jsonify({"error": f"File '{file.filename or 'PDF'}' is empty."}), 400
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
+            if getattr(doc, "needs_pass", False):
+                doc.close()
+                return jsonify({"error": f"File '{file.filename or 'PDF'}' is password-protected. Unlock it before merging."}), 400
             try:
                 page_map_str = page_maps[index] if index < len(page_maps) else ''
                 page_indices = parse_page_indices(page_map_str, len(doc))

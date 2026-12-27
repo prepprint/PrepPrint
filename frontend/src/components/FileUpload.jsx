@@ -503,27 +503,83 @@ async function renderPdfBytesThumbnails(pdfBytes) {
   return thumbs;
 }
 
-// Fast (<0.5ms) luminance check on thumbnail canvas to auto-detect whole white NCERT/DPP pages
+// Fast (<0.8ms) dual-signal (outer margin + interior) luminance check to reliably detect whole white pages
+// Handles dense text, big colorful NCERT diagrams, dark headers, and warm/off-white scans without false positives on dark slides with white cutouts
 function sampleCanvasIsWhitePage(ctx, w, h) {
   try {
-    if (!ctx || w < 10 || h < 10) return false;
+    if (!ctx || w < 12 || h < 12) return false;
     const data = ctx.getImageData(0, 0, w, h).data;
-    const stepX = Math.max(1, Math.floor(w / 14));
-    const stepY = Math.max(1, Math.floor(h / 14));
+    const getLum = (x, y) => {
+      const cx = Math.max(0, Math.min(w - 1, x));
+      const cy = Math.max(0, Math.min(h - 1, y));
+      const idx = (cy * w + cx) * 4;
+      return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    };
+
+    // Signal 1: Outer border/margin ring (~4% inset along all 4 sides)
+    // On a true white page (even diagram-heavy), margins are bright. On a dark coaching slide (even with a huge pasted white NCERT box), margins are dark.
+    const marginX = Math.max(2, Math.floor(w * 0.04));
+    const marginY = Math.max(2, Math.floor(h * 0.04));
+    let borderTotal = 0;
+    let borderBright = 0;
+    let borderDark = 0;
+    let borderLumSum = 0;
+    const borderSamples = 18;
+    for (let i = 0; i < borderSamples; i++) {
+      const fx = Math.floor(marginX + ((w - 2 * marginX) * i) / (borderSamples - 1));
+      const fy = Math.floor(marginY + ((h - 2 * marginY) * i) / (borderSamples - 1));
+      const pts = [
+        [fx, marginY],
+        [fx, h - 1 - marginY],
+        [marginX, fy],
+        [w - 1 - marginX, fy]
+      ];
+      for (const [px, py] of pts) {
+        const lum = getLum(px, py);
+        borderLumSum += lum;
+        if (lum >= 175) borderBright++;
+        if (lum < 95) borderDark++;
+        borderTotal++;
+      }
+    }
+    const borderBrightRatio = borderBright / Math.max(1, borderTotal);
+    const borderDarkRatio = borderDark / Math.max(1, borderTotal);
+    const borderAvgLum = borderLumSum / Math.max(1, borderTotal);
+
+    // Signal 2: Full-page grid sample
+    const stepX = Math.max(1, Math.floor(w / 16));
+    const stepY = Math.max(1, Math.floor(h / 16));
     let total = 0;
     let bright = 0;
+    let veryDark = 0;
     let lumSum = 0;
-    for (let y = stepY; y < h - stepY; y += stepY) {
-      for (let x = stepX; x < w - stepX; x += stepX) {
-        const idx = (y * w + x) * 4;
-        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    for (let y = Math.floor(stepY / 2); y < h; y += stepY) {
+      for (let x = Math.floor(stepX / 2); x < w; x += stepX) {
+        const lum = getLum(x, y);
         lumSum += lum;
-        if (lum > 185) bright++;
+        if (lum >= 175) bright++;
+        if (lum < 90) veryDark++;
         total++;
       }
     }
     if (total === 0) return false;
-    return (bright / total) >= 0.68 && (lumSum / total) >= 180;
+    const brightRatio = bright / total;
+    const veryDarkRatio = veryDark / total;
+    const avgLum = lumSum / total;
+
+    // Rule A: Clean white margins (covers pure white pages AND dense text/diagram-heavy white NCERT pages)
+    if (borderBrightRatio >= 0.65 && borderAvgLum >= 185 && veryDarkRatio < 0.48 && (brightRatio >= 0.34 || avgLum >= 145)) {
+      return true;
+    }
+    // Rule B: White page with a dark top/bottom coaching banner (left/right borders + body are bright)
+    if (borderDarkRatio < 0.45 && brightRatio >= 0.56 && avgLum >= 165 && veryDarkRatio < 0.32) {
+      return true;
+    }
+    // Rule C: Overwhelmingly bright page overall (e.g. off-white scanned page with slight border shadow)
+    if (brightRatio >= 0.72 && avgLum >= 175 && borderDarkRatio < 0.55) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -559,7 +615,7 @@ async function detectWhiteCutoutBoxes(imageDataUrl) {
     const img = new Image();
     img.onload = () => {
       try {
-        const maxDim = 220;
+        const maxDim = 260;
         const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const w = Math.max(24, Math.round(img.width * scale));
         const h = Math.max(24, Math.round(img.height * scale));
@@ -572,11 +628,11 @@ async function detectWhiteCutoutBoxes(imageDataUrl) {
         canvas.width = 0;
         canvas.height = 0;
 
-        // Build coarse grid (~28x20) of cell brightness
-        const cellSize = 8;
+        // Finer grid (~43x24) for tight NCERT cutout edges (handles cream/highlighted book scans too)
+        const cellSize = 6;
         const cols = Math.max(4, Math.floor(w / cellSize));
         const rows = Math.max(4, Math.floor(h / cellSize));
-        const grid = new Uint8Array(cols * rows);
+        const rawGrid = new Uint8Array(cols * rows);
         let brightCells = 0;
 
         for (let r = 0; r < rows; r++) {
@@ -591,21 +647,36 @@ async function detectWhiteCutoutBoxes(imageDataUrl) {
                 if (px >= w) continue;
                 const i = (py * w + px) * 4;
                 const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                if (lum > 180) cellBright++;
+                if (lum >= 170) cellBright++;
                 cellTotal++;
               }
             }
-            if (cellTotal > 0 && cellBright / cellTotal >= 0.55) {
-              grid[r * cols + c] = 1;
+            if (cellTotal > 0 && cellBright / cellTotal >= 0.45) {
+              rawGrid[r * cols + c] = 1;
               brightCells++;
             }
           }
         }
 
         // If the whole slide is already mostly white, don't add partial cutout boxes
-        if (brightCells / (cols * rows) > 0.68) {
+        if (brightCells / (cols * rows) > 0.72) {
           resolve([]);
           return;
+        }
+
+        // 1-pass hole-bridge so dense black NCERT text lines or small diagrams inside a white cutout stay fused as 1 clean box
+        const grid = new Uint8Array(rawGrid);
+        for (let r = 1; r < rows - 1; r++) {
+          for (let c = 1; c < cols - 1; c++) {
+            const idx = r * cols + c;
+            if (rawGrid[idx]) continue;
+            const nBright =
+              rawGrid[(r - 1) * cols + c] +
+              rawGrid[(r + 1) * cols + c] +
+              rawGrid[r * cols + (c - 1)] +
+              rawGrid[r * cols + (c + 1)];
+            if (nBright >= 3) grid[idx] = 1;
+          }
         }
 
         const visited = new Uint8Array(cols * rows);
@@ -644,8 +715,8 @@ async function detectWhiteCutoutBoxes(imageDataUrl) {
             const areaFrac = boxArea / (cols * rows);
             const fillRatio = count / boxArea;
 
-            if (areaFrac >= 0.045 && areaFrac <= 0.78 && fillRatio >= 0.52 && boxW >= 2 && boxH >= 2) {
-              const pad = 0.006;
+            if (areaFrac >= 0.04 && areaFrac <= 0.78 && fillRatio >= 0.48 && boxW >= 3 && boxH >= 2) {
+              const pad = 0.003;
               candidates.push({
                 area: areaFrac,
                 box: {
@@ -810,10 +881,12 @@ export function FileUpload() {
   // Protect Region (Magic Window) state inside Slide Inspector
   const [protectDrawMode, setProtectDrawMode] = useState(false);
   const [draftProtectBox, setDraftProtectBox] = useState(null);
+  const [selectedProtectId, setSelectedProtectId] = useState(null);
   const [autoFindMsg, setAutoFindMsg] = useState('');
+  const [uploadNotice, setUploadNotice] = useState('');
   const [autoFindingBoxes, setAutoFindingBoxes] = useState(false);
   const inspectStageRef = useRef(null);
-  const protectActionRef = useRef(null); // { mode: 'draw' | 'resize', startX, startY, regionId, origBox }
+  const protectActionRef = useRef(null); // { mode: 'draw' | 'move' | 'resize', handle?, startX, startY, regionId, origBox }
 
   const [splitStart, setSplitStart] = useState('');
   const [splitEnd, setSplitEnd] = useState('');
@@ -1419,6 +1492,7 @@ export function FileUpload() {
     setInspectLoading(true);
     setInspectZoom(1);
     setInspectPan({ x: 0, y: 0 });
+    setSelectedProtectId(null);
 
     const loadHighResPage = async () => {
       try {
@@ -1444,6 +1518,8 @@ export function FileUpload() {
         const ctx = canvas.getContext('2d');
         canvas.width = viewport.width;
         canvas.height = viewport.height;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
         const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
         canvas.width = 0;
@@ -1779,13 +1855,22 @@ export function FileUpload() {
   };
 
   const onDrop = useCallback(async (acceptedFiles) => {
+    setUploadNotice('');
     const remainingSlots = Math.max(0, 25 - filesCountRef.current);
+    const notices = [];
+    if (acceptedFiles.length > remainingSlots) {
+      notices.push(`Queue limit is 25 files — added the first ${remainingSlots}.`);
+    }
     const filesToProcess = acceptedFiles.slice(0, remainingSlots);
     const newItems = [];
     for (const file of filesToProcess) {
+      if (!file || file.size === 0) {
+        notices.push(`Skipped empty file "${file?.name || 'Untitled'}".`);
+        continue;
+      }
       const id = `f_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-      const isImg = (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|bmp|gif|jfif)$/i.test(file.name);
+      const isImg = (file.type && file.type.startsWith('image/') && !/heic|heif/i.test(file.type)) || /\.(jpe?g|png|webp|bmp|gif|jfif|avif)$/i.test(file.name);
       if (isPdf) {
         generateThumbnails(file, id);
         newItems.push({ id, file, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' });
@@ -1796,27 +1881,59 @@ export function FileUpload() {
           const pdfFile = new File([pdfBytes], `${baseName}.pdf`, { type: 'application/pdf' });
           setPageMaps(prev => ({
             ...prev,
-            [id]: [{ index: 0, displayNum: 1, thumbnail: thumbs[0] || '', keep: true, skipInvert: true, isInserted: true }]
+            [id]: [{
+              index: 0,
+              displayNum: 1,
+              thumbnail: thumbs[0] || '',
+              keep: true,
+              isAutoWhite: false,
+              skipInvert: true,
+              rotation: 0,
+              protectRegions: [],
+              isInserted: true
+            }]
           }));
           setFileAspects(prev => ({ ...prev, [id]: { w: 595.28, h: 841.89 } }));
           newItems.push({ id, file: pdfFile, customName: '', isDivider: false, status: 'idle', progress: 0, statusText: 'Waiting in queue...' });
         } catch (err) {
           console.error('Failed to convert dropped image to PDF:', file.name, err);
+          notices.push(`Could not read image "${file.name}". Try a standard JPG or PNG.`);
         }
+      } else {
+        notices.push(`Unsupported file "${file.name}" — upload PDF, JPG, PNG, WebP, or AVIF.`);
       }
     }
     if (newItems.length > 0) {
       setFiles(prev => [...prev, ...newItems].slice(0, 25));
     }
+    if (notices.length > 0) {
+      setUploadNotice(notices.slice(0, 2).join(' '));
+    }
   }, [pdfJsLoaded]);
+
+  const onDropRejected = useCallback((rejections) => {
+    if (!rejections || rejections.length === 0) return;
+    const hasHeic = rejections.some(r => /\.(heic|heif)$/i.test(r.file?.name || ''));
+    const hasTooMany = rejections.some(r => r.errors?.some(e => e.code === 'too-many-files'));
+    if (hasHeic) {
+      setUploadNotice('iPhone HEIC photos are not supported directly in browsers — take a quick screenshot or save as JPG/PNG first.');
+    } else if (hasTooMany) {
+      setUploadNotice('You can upload up to 25 files at once. Split larger batches into two runs.');
+    } else {
+      const sampleName = rejections[0]?.file?.name || 'file';
+      setUploadNotice(`Skipped ${rejections.length} unsupported ${rejections.length === 1 ? 'file' : 'files'} (${sampleName}). Upload PDF, JPG, PNG, WebP, or AVIF.`);
+    }
+  }, []);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    onDropRejected,
     accept: {
       'application/pdf': ['.pdf'],
       'image/jpeg': ['.jpg', '.jpeg', '.jfif'],
       'image/png': ['.png'],
       'image/webp': ['.webp'],
+      'image/avif': ['.avif'],
       'image/bmp': ['.bmp'],
       'image/gif': ['.gif']
     },
@@ -2110,7 +2227,7 @@ export function FileUpload() {
       link.click();
       link.remove();
 
-      updateFile({ status: 'success', progress: 100, statusText: 'Complete!', downloadUrl, downloadName });
+      updateFile({ status: 'success', progress: 100, statusText: 'Complete!', downloadUrl, downloadName, downloadSizeBytes: pdfBlob.size });
     } catch (err) {
       clearTimeout(wakeTimer);
       clearInterval(progressInterval);
@@ -2209,7 +2326,7 @@ export function FileUpload() {
 
       if (mergedDownload?.url) revokeBlobUrl(mergedDownload.url);
       const downloadUrl = registerBlobUrl(window.URL.createObjectURL(pdfBlob));
-      setMergedDownload({ url: downloadUrl, filename: mergedDownloadName });
+      setMergedDownload({ url: downloadUrl, filename: mergedDownloadName, sizeBytes: pdfBlob.size });
 
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -2480,13 +2597,48 @@ export function FileUpload() {
   };
 
   const handleStagePointerDown = (e) => {
-    if (!protectDrawMode || !activeModalFile || inspectPageIdx === null) return;
+    if (!activeModalFile || inspectPageIdx === null) return;
+    setSelectedProtectId(null);
+    if (!protectDrawMode) return;
     e.stopPropagation();
     const pt = getNormalizedStagePoint(e.clientX, e.clientY);
     if (!pt) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    inspectStageRef.current?.setPointerCapture?.(e.pointerId);
     protectActionRef.current = { mode: 'draw', startX: pt.x, startY: pt.y };
     setDraftProtectBox({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
+  };
+
+  const startProtectBoxMove = (e, reg) => {
+    if (!activeModalFile || inspectPageIdx === null) return;
+    e.stopPropagation();
+    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    setSelectedProtectId(reg.id);
+    inspectStageRef.current?.setPointerCapture?.(e.pointerId);
+    protectActionRef.current = {
+      mode: 'move',
+      regionId: reg.id,
+      startX: pt.x,
+      startY: pt.y,
+      origBox: { ...reg }
+    };
+  };
+
+  const startProtectBoxResize = (e, reg, handle) => {
+    if (!activeModalFile || inspectPageIdx === null) return;
+    e.stopPropagation();
+    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    setSelectedProtectId(reg.id);
+    inspectStageRef.current?.setPointerCapture?.(e.pointerId);
+    protectActionRef.current = {
+      mode: 'resize',
+      handle,
+      regionId: reg.id,
+      startX: pt.x,
+      startY: pt.y,
+      origBox: { ...reg }
+    };
   };
 
   const handleStagePointerMove = (e) => {
@@ -2495,6 +2647,7 @@ export function FileUpload() {
     e.stopPropagation();
     const pt = getNormalizedStagePoint(e.clientX, e.clientY);
     if (!pt) return;
+    const MIN_SIZE = 0.03;
     if (act.mode === 'draw') {
       setDraftProtectBox({
         x0: Math.min(act.startX, pt.x),
@@ -2502,10 +2655,27 @@ export function FileUpload() {
         x1: Math.max(act.startX, pt.x),
         y1: Math.max(act.startY, pt.y)
       });
+    } else if (act.mode === 'move') {
+      const boxW = act.origBox.x1 - act.origBox.x0;
+      const boxH = act.origBox.y1 - act.origBox.y0;
+      const dx = pt.x - act.startX;
+      const dy = pt.y - act.startY;
+      const nextX0 = clamp(act.origBox.x0 + dx, 0, Math.max(0, 1 - boxW));
+      const nextY0 = clamp(act.origBox.y0 + dy, 0, Math.max(0, 1 - boxH));
+      updateProtectRegion(activeModalFile.id, inspectPageIdx, act.regionId, {
+        x0: nextX0,
+        y0: nextY0,
+        x1: nextX0 + boxW,
+        y1: nextY0 + boxH
+      });
     } else if (act.mode === 'resize') {
-      const nextX1 = clamp(pt.x, act.origBox.x0 + 0.03, 1);
-      const nextY1 = clamp(pt.y, act.origBox.y0 + 0.03, 1);
-      updateProtectRegion(activeModalFile.id, inspectPageIdx, act.regionId, { x1: nextX1, y1: nextY1 });
+      const h = act.handle || 'se';
+      let { x0, y0, x1, y1 } = act.origBox;
+      if (h.includes('w')) x0 = clamp(pt.x, 0, x1 - MIN_SIZE);
+      if (h.includes('e')) x1 = clamp(pt.x, x0 + MIN_SIZE, 1);
+      if (h.includes('n')) y0 = clamp(pt.y, 0, y1 - MIN_SIZE);
+      if (h.includes('s')) y1 = clamp(pt.y, y0 + MIN_SIZE, 1);
+      updateProtectRegion(activeModalFile.id, inspectPageIdx, act.regionId, { x0, y0, x1, y1 });
     }
   };
 
@@ -2513,12 +2683,15 @@ export function FileUpload() {
     const act = protectActionRef.current;
     if (!act) return;
     e.stopPropagation();
+    try { inspectStageRef.current?.releasePointerCapture?.(e.pointerId); } catch {}
     if (act.mode === 'draw' && draftProtectBox && activeModalFile && inspectPageIdx !== null) {
       if (draftProtectBox.x1 - draftProtectBox.x0 >= 0.025 && draftProtectBox.y1 - draftProtectBox.y0 >= 0.025) {
+        const newId = `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         addProtectRegion(activeModalFile.id, inspectPageIdx, {
-          id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: newId,
           ...draftProtectBox
         });
+        setSelectedProtectId(newId);
       }
     }
     protectActionRef.current = null;
@@ -3004,6 +3177,20 @@ export function FileUpload() {
 
   return (
     <div className="w-full max-w-5xl mx-auto mt-4 sm:mt-6 px-4 pb-8">
+      {uploadNotice && (
+        <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <span>{uploadNotice}</span>
+          <button
+            type="button"
+            onClick={() => setUploadNotice('')}
+            className="shrink-0 text-amber-700 dark:text-amber-300 hover:text-amber-950 dark:hover:text-white"
+            aria-label="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* EMPTY STATE: Upload-First Hero */}
       {!hasFiles ? (
         <div className="space-y-4">
@@ -3333,6 +3520,17 @@ export function FileUpload() {
                                   <span>Download</span>
                                 </button>
                               )}
+                              {f.downloadSizeBytes >= 3 * 1024 * 1024 && (
+                                <a
+                                  href="/compress"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Big PDF? Shrink its size free in your browser"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-700/60 transition-colors whitespace-nowrap"
+                                >
+                                  <span>{(f.downloadSizeBytes / (1024 * 1024)).toFixed(1)} MB · Compress</span>
+                                </a>
+                              )}
                               <CheckCircle className="w-4 h-4 text-green-500" />
                             </div>
                           )}
@@ -3361,21 +3559,35 @@ export function FileUpload() {
 
             {/* Instant Re-Download Banner for Merged PDF */}
             {mergedDownload && isMerging && !isGlobalProcessing && (
-              <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30">
                 <div className="flex items-center gap-2 min-w-0">
                   <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                   <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
                     Ready: {mergedDownload.filename}
+                    {mergedDownload.sizeBytes ? ` (${(mergedDownload.sizeBytes / (1024 * 1024)).toFixed(1)} MB)` : ''}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => triggerSavedDownload(mergedDownload.url, mergedDownload.filename)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm flex-shrink-0 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download Again</span>
-                </button>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {mergedDownload.sizeBytes >= 3 * 1024 * 1024 && (
+                    <a
+                      href="/compress"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Big PDF? Shrink its size free in your browser"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/40 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300/70 dark:border-amber-700/60 text-xs font-bold transition-colors"
+                    >
+                      <span>Big file? Compress</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => triggerSavedDownload(mergedDownload.url, mergedDownload.filename)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Again</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4257,7 +4469,7 @@ export function FileUpload() {
       {/* High-Res Cursor-Anchored Slide Inspector Lightbox */}
       {inspectPageIdx !== null && activeModalFile && inspectedPage && (
         <div
-          onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); }}
+          onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); setSelectedProtectId(null); }}
           className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex flex-col p-4"
         >
           <div
@@ -4389,7 +4601,7 @@ export function FileUpload() {
               </button>
               <button
                 type="button"
-                onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); }}
+                onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); setSelectedProtectId(null); }}
                 className="ml-1 px-3 py-1.5 rounded-lg bg-white text-gray-900 font-bold text-xs hover:bg-gray-200"
               >
                 Close
@@ -4508,41 +4720,116 @@ export function FileUpload() {
                 </>
               )}
 
-              {/* Interactive box outlines + delete + resize handles */}
-              {(inspectedPage.protectRegions || []).map((reg) => (
-                <div
-                  key={`box_${reg.id}`}
-                  className="absolute border-2 border-emerald-400 bg-emerald-400/5 rounded-sm z-20"
-                  style={{
-                    left: `${reg.x0 * 100}%`,
-                    top: `${reg.y0 * 100}%`,
-                    width: `${(reg.x1 - reg.x0) * 100}%`,
-                    height: `${(reg.y1 - reg.y0) * 100}%`
-                  }}
-                >
-                  <button
-                    type="button"
-                    title="Remove protected region"
-                    onPointerDown={(e) => e.stopPropagation()}
+              {/* Interactive box outlines: drag box to move, drag any corner or edge to resize, click X to delete */}
+              {(inspectedPage.protectRegions || []).map((reg, regIdx) => {
+                const isSelected = selectedProtectId === reg.id;
+                return (
+                  <div
+                    key={`box_${reg.id}`}
+                    onPointerDown={(e) => startProtectBoxMove(e, reg)}
                     onClick={(e) => {
                       e.stopPropagation();
-                      removeProtectRegion(activeModalFile.id, inspectPageIdx, reg.id);
+                      setSelectedProtectId(reg.id);
                     }}
-                    className="absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-md pointer-events-auto"
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    className={`absolute border-2 rounded-sm cursor-move touch-none select-none transition-colors ${
+                      isSelected
+                        ? 'border-blue-400 bg-blue-400/10 ring-2 ring-blue-400/40 z-30'
+                        : 'border-emerald-400 bg-emerald-400/5 hover:border-emerald-300 z-20'
+                    }`}
+                    style={{
+                      left: `${reg.x0 * 100}%`,
+                      top: `${reg.y0 * 100}%`,
+                      width: `${(reg.x1 - reg.x0) * 100}%`,
+                      height: `${(reg.y1 - reg.y0) * 100}%`
+                    }}
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                  <div
-                    title="Drag to resize"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      e.currentTarget.setPointerCapture?.(e.pointerId);
-                      protectActionRef.current = { mode: 'resize', regionId: reg.id, origBox: { ...reg } };
-                    }}
-                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-sm bg-emerald-500 border-2 border-white shadow cursor-nwse-resize pointer-events-auto"
-                  />
-                </div>
-              ))}
+                    {/* Top floating label + Delete button (offset so all 4 corners stay free for resizing) */}
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className={`absolute ${reg.y0 < 0.08 ? 'top-1.5' : '-top-6'} left-1/2 -translate-x-1/2 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-950/90 border border-slate-700 shadow-md whitespace-nowrap pointer-events-auto`}
+                    >
+                      <span className="text-[10px] font-bold text-emerald-300 px-0.5">
+                        #{regIdx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        title="Remove protected region"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedProtectId === reg.id) setSelectedProtectId(null);
+                          removeProtectRegion(activeModalFile.id, inspectPageIdx, reg.id);
+                        }}
+                        className="w-4 h-4 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+
+                    {/* 4 Corner Resize Handles (generous touch targets) */}
+                    <div
+                      title="Resize top-left"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'nw')}
+                      className="absolute -top-2.5 -left-2.5 w-5 h-5 flex items-center justify-center cursor-nwse-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-3 h-3 rounded-sm border-2 border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize top-right"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'ne')}
+                      className="absolute -top-2.5 -right-2.5 w-5 h-5 flex items-center justify-center cursor-nesw-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-3 h-3 rounded-sm border-2 border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize bottom-left"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'sw')}
+                      className="absolute -bottom-2.5 -left-2.5 w-5 h-5 flex items-center justify-center cursor-nesw-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-3 h-3 rounded-sm border-2 border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize bottom-right"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'se')}
+                      className="absolute -bottom-2.5 -right-2.5 w-5 h-5 flex items-center justify-center cursor-nwse-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-3 h-3 rounded-sm border-2 border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+
+                    {/* 4 Edge Midpoint Resize Handles */}
+                    <div
+                      title="Resize top edge"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'n')}
+                      className="absolute -top-2 left-1/2 -translate-x-1/2 w-7 h-4 flex items-center justify-center cursor-ns-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-4 h-1.5 rounded-full border border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize bottom edge"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 's')}
+                      className="absolute -bottom-2 left-1/2 -translate-x-1/2 w-7 h-4 flex items-center justify-center cursor-ns-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-4 h-1.5 rounded-full border border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize left edge"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'w')}
+                      className="absolute top-1/2 -left-2 -translate-y-1/2 w-4 h-7 flex items-center justify-center cursor-ew-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-1.5 h-4 rounded-full border border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                    <div
+                      title="Resize right edge"
+                      onPointerDown={(e) => startProtectBoxResize(e, reg, 'e')}
+                      className="absolute top-1/2 -right-2 -translate-y-1/2 w-4 h-7 flex items-center justify-center cursor-ew-resize touch-none pointer-events-auto"
+                    >
+                      <span className={`w-1.5 h-4 rounded-full border border-white shadow ${isSelected ? 'bg-blue-500' : 'bg-emerald-500'}`} />
+                    </div>
+                  </div>
+                );
+              })}
 
               {draftProtectBox && (
                 <div
@@ -4559,8 +4846,8 @@ export function FileUpload() {
 
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/85 text-[11px] text-slate-300 pointer-events-none whitespace-nowrap">
               {protectDrawMode
-                ? 'Drag over any NCERT cutout or diagram to keep original colors'
-                : 'Scroll to zoom · Drag to pan · ←/→ switch pages'}
+                ? 'Drag empty area to draw · Drag box to move · Drag any corner or edge to resize'
+                : 'Drag any box to adjust · Scroll to zoom · Drag slide to pan · ←/→ switch pages'}
             </div>
           </div>
         </div>
