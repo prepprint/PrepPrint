@@ -6,6 +6,7 @@ import {
   ScanLine,
   User,
   CreditCard,
+  Layers,
   ShieldCheck,
   Zap,
   HeartHandshake,
@@ -16,8 +17,8 @@ import {
 const TOOLS_OVERVIEW = [
   {
     to: '/',
-    title: 'Smart Slide Inverter',
-    desc: 'Converts dark-mode coaching and lecture PDFs into crisp white-background A4 sheets using vector inversion, N-up packing (4/6/8 slides per page), and optional spiral binding margins.',
+    title: 'Smart Note Printer',
+    desc: 'Flips dark PW, Allen, Unacademy, and YouTube lecture PDFs to pure-white vector A4 print sheets, protects pasted NCERT cutouts and normal white pages from inversion, adds auto-space or sideways page numbers, and packs 4–8 slides per page.',
     icon: Printer,
   },
   {
@@ -37,6 +38,12 @@ const TOOLS_OVERVIEW = [
     title: '35×45 mm Passport Photo Studio',
     desc: 'Removes photo backgrounds locally in your browser, frames to exact 35×45 mm dimensions, adds optional NEET/SSC/UPSC name & date strips, and exports A4 or 4×6 print sheets.',
     icon: User,
+  },
+  {
+    to: '/pdf-merge',
+    title: 'PDF Merge & Page Reorder',
+    desc: 'Combines multiple PDF chapters and images into one lossless vector PDF in your browser—drag to reorder pages, batch-rotate sideways scans, or remove extra slides with zero server uploads.',
+    icon: Layers,
   },
   {
     to: '/id-builder',

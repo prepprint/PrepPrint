@@ -3,9 +3,9 @@ import { useLocation } from 'react-router-dom';
 
 const ROUTE_META = {
   '/': {
-    title: 'PrepPrint — Invert Dark Lecture PDFs & N-Up A4 Print Studio',
+    title: 'PrepPrint — Invert Dark Lecture PDFs, Protect NCERT Cutouts & N-Up Print',
     description:
-      'Invert dark PW & lecture PDFs to save ink, pack crisp N-up A4 sheets with spiral margins, slice unwanted pages, and merge chapters free.',
+      'Invert dark PW, Allen & YouTube lecture PDFs to pure white, keep pasted NCERT cutouts and white pages untouched, add sideways page numbers, and pack 4–8 slides per A4 sheet free.',
   },
   '/scan': {
     title: 'Document Scanner & Print Canvas — PrepPrint',
