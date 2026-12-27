@@ -1,47 +1,94 @@
 import React from 'react';
 import { useLocation } from 'react-router-dom';
-import { ChevronDown, ShieldCheck, BookOpen, HelpCircle } from 'lucide-react';
+import {
+  ChevronDown,
+  ShieldCheck,
+  BookOpen,
+  HelpCircle,
+  Shield,
+  FileText,
+  Hash,
+  Layers,
+} from 'lucide-react';
+
+const HIGHLIGHT_ICONS = {
+  shield: Shield,
+  file: FileText,
+  hash: Hash,
+  layers: Layers,
+};
 
 const GUIDES = {
   '/': {
     eyebrow: 'Smart Note Printer Guide',
-    heading: 'How to invert dark lecture PDFs, remove ads & save up to 83% on printing',
+    heading: 'Turn dark coaching PDFs into clean print notes — without ruining NCERT cutouts',
     intro:
-      'Coaching slides from Physics Wallah, Allen, Unacademy, and YouTube lectures often use black or dark-navy backgrounds that drain printer toner and include extra intro, ad, or thank-you slides. PrepPrint converts dark slides into pure-white vector A4 print sheets, lets you slice unwanted pages or insert your own PDFs, images, and dividers between slides, and remembers your favorite setup automatically.',
+      'Physics Wallah, Allen, Unacademy, and YouTube lecture slides look fine on a screen, but they eat printer toner and ruin Xerox prints. PrepPrint flips dark backgrounds to pure white, keeps pasted NCERT boxes and white pages untouched, places crisp page numbers in open margin space, and fits 4 or 6 slides cleanly onto one A4 sheet.',
+    highlightsTitle: 'What makes this different from a normal PDF inverter',
+    highlights: [
+      {
+        icon: 'shield',
+        badge: 'Magic Window',
+        title: 'Keep NCERT Cutouts & Diagrams Original',
+        body: 'When a teacher pastes a white NCERT screenshot or colored biology diagram onto a black slide, open the slide in Pick Slides and tap Auto-Find NCERT (or drag a box manually). The dark slide around it turns pure white while the cutout stays untouched. Use Copy ➔ Next if the same box appears on consecutive slides.',
+      },
+      {
+        icon: 'file',
+        badge: 'Auto-Detect',
+        title: 'Normal White Pages Stay White',
+        body: 'Mixed lecture PDFs often include regular white NCERT or DPP pages in the middle. PrepPrint spots full white pages automatically while loading thumbnails so they never invert into black sheets—and you can still flip any individual page with one tap.',
+      },
+      {
+        icon: 'hash',
+        badge: '6 Vector Styles',
+        title: 'Auto-Space & Dedicated Sideways Page Numbers',
+        body: 'Pick Minimal, Counter (1/12), Textbook (— 1 —), Module Pill, Circle Badge, or the vertical Sideways Tab (| PAGE 01 / 12) along the sheet edge. Auto placement checks where open margin space sits and stays clear of spiral binding and watermarks.',
+      },
+      {
+        icon: 'layers',
+        badge: 'Zero Re-Upload',
+        title: 'Insert Photos (+), Rotate 90° & Download Again',
+        body: 'Tap + between any two slides to drop in handwritten notebook photos, another PDF, or a chapter divider. Fix sideways scans right inside the slide inspector with 1-tap Rotate 90°, and hit Download Again anytime for an instant 0-second re-download.',
+      },
+    ],
     steps: [
       {
         title: 'Upload PDFs or Images & Quick Clean',
-        body: 'Drop up to 25 PDFs or JPG/PNG/WebP images. Use the 1-tap Quick Clean toggles (Skip Page 1 Intro and Skip Last Thank You) to strip cover and outro slides across every coaching PDF at once, or click Divider to insert a chapter separator between files.',
+        body: 'Drop up to 25 PDFs or JPG/PNG/WebP images. Full white pages are auto-protected on load, and 1-tap Quick Clean toggles (Skip Page 1 Intro, Skip Last Thank You) strip coaching cover and outro slides across every file at once.',
       },
       {
-        title: 'Slice Ads & Insert Pages Between Slides (+)',
-        body: 'Tap Slice & Insert on any PDF to visually delete batch-ad or blank slides. Tap any + button between pages (or + Add PDF / Images) to splice in another PDF, handwritten photo, or lined notes page right at that spot—PDFs auto-invert with dark slides while photos and dividers keep their original colors.',
+        title: 'Open Pick Slides to Protect, Slice, Rotate or Insert (+)',
+        body: 'Tap Pick Slides on any file to delete batch-ad slides, tap + between pages to splice in handwritten photos or dividers, or click any slide to rotate it 90° and run Auto-Find NCERT / Protect Region boxes with live preview.',
       },
       {
-        title: 'Pick a Quick Preset & Download',
-        body: 'Choose 4-Up Standard, 6-Up Saver, 2-Up Big Notes, 4-Up Spiral (for chapter binding), or 8-Up Cheat Sheet with Pure White Background ON, then click Invert & Build PDF. PrepPrint saves your last-used settings locally in your browser so your next visit is ready in one tap.',
+        title: 'Pick a Preset, Page Numbers & Download',
+        body: 'Choose 4-Up Standard, 6-Up Saver, 2-Up Big Notes, 4-Up Spiral, or 8-Up Cheat Sheet, pick your page number style in Fine-Tune, and click Invert & Build PDF. Your setup auto-saves in your browser for next time.',
       },
     ],
     faqs: [
       {
-        q: 'Does inverting dark PDFs make formulas or diagrams blurry?',
-        a: 'No. PrepPrint uses a pure vector PDF Difference mask (plus an optional Pure White Background lift) baked directly into the page structure rather than rasterizing slides into low-res images, so math equations, organic chemistry structures, and small text stay razor-sharp in Android, WhatsApp, and desktop PDF viewers.',
+        q: 'How does Protect Region (Magic Window) work on pasted NCERT cutouts?',
+        a: 'Click any slide inside Pick Slides, turn on Protect Region, and tap Auto-Find NCERT (or drag boxes yourself over diagrams and NCERT paragraphs). During printing, PrepPrint inverts the outer dark slide to pure white first, then stamps your protected boxes back in pure vector quality so text and colors stay 100% original.',
       },
       {
-        q: 'Can I remove batch ads or insert my own notes, photos, or dividers between slides?',
-        a: 'Yes. Tap Slice & Insert on any PDF to tap-to-delete unwanted slides visually. Tap any + button between pages to immediately extract and insert pages from another PDF, JPG, PNG, or WebP photo—or create a custom Chapter Divider or Lined Notes page matching your PDF size. Everything splices locally in your browser.',
+        q: 'Will normal white pages inside a mixed coaching PDF turn black?',
+        a: 'No. While generating page previews, PrepPrint automatically detects full white pages and marks them as Kept so they skip inversion. You can toggle all detected white pages off in Quick Clean or override any single slide inside the inspector.',
       },
       {
-        q: 'How many print sheets does 4-Up or 6-Up actually save?',
-        a: 'A 48-page lecture PDF prints on 48 single sheets normally, but drops to 12 sheets at 4-Up Standard (75% paper saved) or just 8 sheets at 6-Up Saver (83% paper saved)—and keeping spiral margin OFF on everyday presets gives you maximum readable slide size.',
+        q: 'How do Auto-Space and Sideways Page Numbers avoid covering my slides?',
+        a: 'Auto mode inspects your chosen grid, spiral binding side, and watermark corner, then places the page number in the cleanest open margin. If you want numbers tucked neatly along the edge for spiral-bound modules, choose Sideways Tab (| PAGE 01 / 12) or manually pick Right Sideways / Left Sideways.',
       },
       {
-        q: 'Does PrepPrint remember my favorite print settings next time?',
-        a: 'Yes. Your last-used slides-per-page, paper size, margins, color mode, and watermark are stored privately in your own browser (no login required). You can tap Reset next to Quick Print Presets anytime to return to defaults.',
+        q: 'Does inverting dark PDFs make math formulas or chemistry diagrams blurry?',
+        a: 'No. PrepPrint uses a pure vector PDF Difference mask (with an optional Pure White Background lift) baked directly into the PDF instead of converting slides into low-res screenshots, so equations, organic structures, and small subscripts stay razor-sharp.',
+      },
+      {
+        q: 'Why does the very first PDF sometimes take around 15 seconds?',
+        a: 'PrepPrint runs on a free print server that sleeps when nobody is using it. If you are the first student after a quiet stretch, waking it takes roughly 15 seconds—after that, files process fast, and completed PDFs have an instant Download Again button that needs zero server time.',
       },
       {
         q: 'Are my uploaded lecture notes or personal PDFs stored anywhere?',
-        a: 'Never. Page slicing, image/PDF splicing, and custom dividers run locally in your browser, and server inversion jobs are permanently deleted immediately after your download completes.',
+        a: 'Never. Page slicing, NCERT box detection, image/PDF splicing, and custom dividers run locally in your browser, and server print jobs are permanently deleted as soon as your download finishes.',
       },
     ],
   },
@@ -235,24 +282,68 @@ export default function ToolGuide() {
           </p>
         </div>
 
-        {/* 3-Step How-To Grid */}
-        <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-          {guide.steps.map((step, idx) => (
-            <div
-              key={step.title}
-              className="rounded-xl border border-gray-100 dark:border-slate-800 bg-gray-50/80 dark:bg-slate-950/50 p-4"
-            >
-              <div className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 text-xs font-extrabold mb-2.5">
-                {idx + 1}
-              </div>
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                {step.title}
+        {/* Optional Feature Spotlight Grid (Smart Note Printer) */}
+        {guide.highlights && guide.highlights.length > 0 && (
+          <div className="mt-7">
+            {guide.highlightsTitle && (
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-3">
+                {guide.highlightsTitle}
               </h3>
-              <p className="mt-1 text-xs leading-relaxed text-gray-600 dark:text-slate-400">
-                {step.body}
-              </p>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {guide.highlights.map((item) => {
+                const IconComp = HIGHLIGHT_ICONS[item.icon] || Shield;
+                return (
+                  <div
+                    key={item.title}
+                    className="rounded-xl border border-gray-200/80 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-950/60 p-4 flex flex-col gap-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 shrink-0">
+                        <IconComp className="w-4 h-4" />
+                      </div>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-gray-200/80 dark:bg-slate-800 text-gray-700 dark:text-slate-300">
+                        {item.badge}
+                      </span>
+                    </div>
+                    <h4 className="text-sm font-bold text-gray-900 dark:text-white leading-snug">
+                      {item.title}
+                    </h4>
+                    <p className="text-xs leading-relaxed text-gray-600 dark:text-slate-400">
+                      {item.body}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          </div>
+        )}
+
+        {/* 3-Step How-To Grid */}
+        <div className="mt-7">
+          {guide.highlights && guide.highlights.length > 0 && (
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-3">
+              How to use it in 3 quick steps
+            </h3>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {guide.steps.map((step, idx) => (
+              <div
+                key={step.title}
+                className="rounded-xl border border-gray-100 dark:border-slate-800 bg-gray-50/80 dark:bg-slate-950/50 p-4"
+              >
+                <div className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 text-xs font-extrabold mb-2.5">
+                  {idx + 1}
+                </div>
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                  {step.title}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-gray-600 dark:text-slate-400">
+                  {step.body}
+                </p>
+              </div>
+            ))}
+          </div>
         </div>
 
         {/* Collapsible Native HTML FAQs (0 KB JS overhead, 100% Google/AdSense crawlable) */}
