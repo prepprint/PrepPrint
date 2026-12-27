@@ -109,6 +109,239 @@ def stamp_watermark(page, custom_watermark, fontsize=7.5, x_margin=12):
         )
 
 
+def parse_json_dict(raw_str):
+    if not raw_str or not raw_str.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_str)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def normalize_rotation(deg):
+    try:
+        val = int(deg) % 360
+        return val if val in (0, 90, 180, 270) else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def map_visual_box_to_source(nx0, ny0, nx1, ny1, rot):
+    # Maps normalized (0..1) visual coordinates back to unrotated source page coordinates
+    r = normalize_rotation(rot)
+    if r == 90:
+        return ny0, 1.0 - nx1, ny1, 1.0 - nx0
+    if r == 180:
+        return 1.0 - nx1, 1.0 - ny1, 1.0 - nx0, 1.0 - ny0
+    if r == 270:
+        return 1.0 - ny1, nx0, 1.0 - ny0, nx1
+    return nx0, ny0, nx1, ny1
+
+
+def safe_text_width(text, fontsize, fontname='helv'):
+    try:
+        return float(fitz.get_text_length(text, fontname=fontname, fontsize=fontsize))
+    except Exception:
+        return len(text) * fontsize * 0.54
+
+
+def choose_auto_page_num_pos(page_w, page_h, bounds, style, gutter_type='none', is_odd_page=True):
+    # bounds = (min_x0, min_y0, max_x1, max_y1)
+    if not bounds:
+        return 'right_side' if style == 'side_tab' else 'bottom_right'
+
+    min_x0, min_y0, max_x1, max_y1 = bounds
+    has_left_gutter = (gutter_type == 'left') or (gutter_type == 'alternating' and is_odd_page)
+    top_space = max(0.0, min_y0)
+    bottom_space = max(0.0, page_h - max_y1)
+    left_space = max(0.0, min_x0 - (36.0 if has_left_gutter else 0.0))
+    right_space = max(0.0, page_w - max_x1)
+
+    if style == 'side_tab':
+        if left_space > right_space + 12.0 and not has_left_gutter:
+            return 'left_side'
+        return 'right_side'
+
+    if bottom_space >= 16.0:
+        return 'bottom_right'
+    if top_space >= 16.0:
+        return 'top_right'
+    if right_space >= 16.0:
+        return 'right_side'
+    if left_space >= 16.0 and not has_left_gutter:
+        return 'left_side'
+    return 'bottom_right'
+
+
+def draw_rounded_rect_compat(page, rect, color, fill, width=0.65, radius=0.45):
+    try:
+        page.draw_rect(rect, color=color, fill=fill, width=width, radius=radius)
+    except TypeError:
+        page.draw_rect(rect, color=color, fill=fill, width=width)
+
+
+def stamp_page_number(
+    page, page_idx, total_pages, style='none', pos='auto', start_num=1,
+    bounds=None, gutter_type='none', page_margin=10
+):
+    style = (style or 'none').strip().lower()
+    if style == 'none' or not style:
+        return
+
+    num = max(1, int(start_num)) + page_idx
+    total = max(1, int(start_num)) + total_pages - 1
+    page_w, page_h = page.rect.width, page.rect.height
+    is_odd_page = (page_idx % 2 == 0)
+
+    resolved_pos = (pos or 'auto').strip().lower()
+    if resolved_pos == 'auto':
+        resolved_pos = choose_auto_page_num_pos(
+            page_w, page_h, bounds, style, gutter_type=gutter_type, is_odd_page=is_odd_page
+        )
+
+    is_side = resolved_pos in ('right_side', 'left_side')
+    ink = (0.18, 0.22, 0.30)
+    muted = (0.42, 0.47, 0.56)
+    border_col = (0.62, 0.67, 0.75)
+    pill_fill = (0.97, 0.98, 0.99)
+
+    if style == 'minimal':
+        label = str(num)
+    elif style == 'fraction':
+        label = f"{num} / {total}"
+    elif style == 'editorial':
+        label = f"{num}"
+    elif style == 'pill':
+        label = f"{num:02d}"
+    elif style == 'circle':
+        label = str(num)
+    elif style == 'side_tab':
+        label = f"PAGE {num:02d} / {total:02d}"
+    else:
+        label = str(num)
+
+    fs = 7.5 if style == 'side_tab' else 8.5
+    fontname = 'hebo' if style in ('pill', 'circle', 'side_tab') else 'helv'
+    tw = safe_text_width(label, fs, fontname=fontname)
+
+    if is_side:
+        # Dedicated vertical / sideways rendering (reads cleanly upward along outer margin)
+        edge_x = (page_w - max(10.0, min(16.0, page_margin * 0.8 + 4.0))) if resolved_pos == 'right_side' else max(12.0, min(18.0, page_margin * 0.8 + 6.0))
+        cy = page_h / 2.0
+
+        if style == 'side_tab':
+            bar_x = edge_x - 6.5 if resolved_pos == 'right_side' else edge_x + 4.5
+            half_len = max(24.0, tw / 2.0 + 6.0)
+            page.draw_line((bar_x, cy - half_len), (bar_x, cy + half_len), color=ink, width=1.1)
+            text_x = edge_x + 2.0 if resolved_pos == 'right_side' else edge_x - 2.0
+            page.insert_text((text_x, cy + tw / 2.0), label, fontsize=fs, fontname=fontname, color=ink, rotate=90)
+        elif style == 'pill':
+            pad_x, pad_y = 4.5, 7.0
+            box = fitz.Rect(edge_x - fs * 0.6 - pad_x, cy - tw / 2.0 - pad_y, edge_x + fs * 0.4 + pad_x, cy + tw / 2.0 + pad_y)
+            draw_rounded_rect_compat(page, box, color=border_col, fill=pill_fill, width=0.65, radius=0.45)
+            page.insert_text((edge_x + fs * 0.25, cy + tw / 2.0), label, fontsize=fs, fontname=fontname, color=ink, rotate=90)
+        elif style == 'circle':
+            r = max(8.5, tw / 2.0 + 4.0)
+            page.draw_circle((edge_x, cy), r, color=ink, fill=pill_fill, width=0.75)
+            page.insert_text((edge_x + fs * 0.32, cy + tw / 2.0), label, fontsize=fs, fontname=fontname, color=ink, rotate=90)
+        elif style == 'editorial':
+            gap = tw / 2.0 + 5.0
+            page.draw_line((edge_x, cy - gap - 12.0), (edge_x, cy - gap), color=muted, width=0.6)
+            page.draw_line((edge_x, cy + gap), (edge_x, cy + gap + 12.0), color=muted, width=0.6)
+            page.insert_text((edge_x + fs * 0.3, cy + tw / 2.0), label, fontsize=fs, fontname=fontname, color=ink, rotate=90)
+        else:
+            page.insert_text((edge_x + fs * 0.3, cy + tw / 2.0), label, fontsize=fs, fontname=fontname, color=ink, rotate=90)
+        return
+
+    # Horizontal top / bottom placement
+    is_top = resolved_pos.startswith('top_')
+    edge_pad_x = max(16.0, float(page_margin) + 4.0)
+    if resolved_pos.endswith('_center'):
+        cx = page_w / 2.0
+    elif resolved_pos.endswith('_left'):
+        cx = edge_pad_x + tw / 2.0 + 8.0
+    else:
+        cx = page_w - edge_pad_x - tw / 2.0 - 8.0
+
+    if is_top:
+        cy = max(11.0, min(18.0, (bounds[1] / 2.0) if bounds and bounds[1] > 14.0 else 12.0))
+    else:
+        bottom_free = (page_h - bounds[3]) if bounds else 16.0
+        cy = page_h - max(10.0, min(18.0, bottom_free / 2.0 if bottom_free > 14.0 else 11.0))
+
+    baseline_y = cy + fs * 0.35
+
+    if style == 'pill':
+        pad_x, pad_y = 6.5, 3.2
+        box = fitz.Rect(cx - tw / 2.0 - pad_x, cy - fs * 0.55 - pad_y, cx + tw / 2.0 + pad_x, cy + fs * 0.55 + pad_y)
+        draw_rounded_rect_compat(page, box, color=border_col, fill=pill_fill, width=0.65, radius=0.45)
+        page.insert_text((cx - tw / 2.0, baseline_y), label, fontsize=fs, fontname=fontname, color=ink)
+    elif style == 'circle':
+        r = max(8.0, tw / 2.0 + 3.5)
+        page.draw_circle((cx, cy), r, color=ink, fill=pill_fill, width=0.75)
+        page.insert_text((cx - tw / 2.0, baseline_y), label, fontsize=fs, fontname=fontname, color=ink)
+    elif style == 'editorial':
+        gap = tw / 2.0 + 5.0
+        page.draw_line((cx - gap - 14.0, cy), (cx - gap, cy), color=muted, width=0.6)
+        page.draw_line((cx + gap, cy), (cx + gap + 14.0, cy), color=muted, width=0.6)
+        page.insert_text((cx - tw / 2.0, baseline_y), label, fontsize=fs, fontname=fontname, color=ink)
+    elif style == 'side_tab':
+        # Horizontal clean tab when user forces top/bottom with side_tab style
+        half_len = tw / 2.0 + 6.0
+        page.draw_line((cx - half_len, cy - fs * 0.65), (cx + half_len, cy - fs * 0.65), color=ink, width=0.9)
+        page.insert_text((cx - tw / 2.0, baseline_y), label, fontsize=fs, fontname=fontname, color=ink)
+    else:
+        page.insert_text((cx - tw / 2.0, baseline_y), label, fontsize=fs, fontname=fontname, color=ink)
+
+
+def flush_protect_stamps(out_doc, doc, pending_protect_stamps, do_invert, whiten_bg, whiten_rects):
+    if not pending_protect_stamps:
+        return
+    if do_invert and hasattr(out_doc, "bake"):
+        out_doc.bake(annots=True, widgets=False)
+    if whiten_bg and whiten_rects and hasattr(fitz, "PDF_BM_ColorDodge"):
+        for page_idx, rect in whiten_rects:
+            if 0 <= page_idx < len(out_doc):
+                annot = out_doc[page_idx].add_rect_annot(rect)
+                annot.set_border(width=0)
+                annot.set_colors(stroke=[], fill=(0.24, 0.24, 0.24))
+                annot.update(fill_color=(0.24, 0.24, 0.24), blend_mode=fitz.PDF_BM_ColorDodge)
+        if hasattr(out_doc, "bake"):
+            out_doc.bake(annots=True, widgets=False)
+        whiten_rects.clear()
+
+    for out_page_idx, render_rect, src_page_num, rot, regions in pending_protect_stamps:
+        if not (0 <= out_page_idx < len(out_doc)) or not (0 <= src_page_num < len(doc)):
+            continue
+        out_page = out_doc[out_page_idx]
+        src_rect = doc[src_page_num].rect
+        for reg in regions:
+            if not isinstance(reg, (list, tuple)) or len(reg) != 4:
+                continue
+            try:
+                nx0, ny0, nx1, ny1 = [max(0.0, min(1.0, float(v))) for v in reg]
+            except (ValueError, TypeError):
+                continue
+            if nx1 - nx0 < 0.01 or ny1 - ny0 < 0.01:
+                continue
+            sx0, sy0, sx1, sy1 = map_visual_box_to_source(nx0, ny0, nx1, ny1, rot)
+            src_clip = fitz.Rect(
+                src_rect.x0 + sx0 * src_rect.width,
+                src_rect.y0 + sy0 * src_rect.height,
+                src_rect.x0 + sx1 * src_rect.width,
+                src_rect.y0 + sy1 * src_rect.height
+            )
+            dst_sub = fitz.Rect(
+                render_rect.x0 + nx0 * render_rect.width,
+                render_rect.y0 + ny0 * render_rect.height,
+                render_rect.x0 + nx1 * render_rect.width,
+                render_rect.y0 + ny1 * render_rect.height
+            )
+            if src_clip.width > 1.0 and src_clip.height > 1.0 and dst_sub.width > 1.0 and dst_sub.height > 1.0:
+                out_page.show_pdf_page(dst_sub, doc, src_page_num, rotate=rot, clip=src_clip)
+
+
 def parse_page_indices(pages_str, total_pages):
     if not pages_str or not pages_str.strip():
         return list(range(total_pages))
@@ -214,7 +447,9 @@ def apply_inversion(page, render_rect, do_invert):
 def finalize_pdf_pages(
     out_doc, do_invert, custom_watermark, n_up,
     outline_rects=None, show_outline=False, outline_rgb=(0.0, 0.0, 0.0),
-    page_margin=10, whiten_bg=False, whiten_rects=None
+    page_margin=10, whiten_bg=False, whiten_rects=None,
+    page_num_style='none', page_num_pos='auto', page_num_start=1,
+    gutter_type='none'
 ):
     # 1. Permanently bake vector Difference masks into page content so Android/WhatsApp/mobile viewers render them
     if do_invert and hasattr(out_doc, "bake"):
@@ -233,17 +468,37 @@ def finalize_pdf_pages(
         if hasattr(out_doc, "bake"):
             out_doc.bake(annots=True, widgets=False)
 
-    # 3. Strict Painter's Algorithm: draw slide outlines AFTER baking so adjacent slides at slide_gap=0
-    #    never have their borders inverted into white lines by neighboring Difference/ColorDodge masks
+    # 3. Strict Painter's Algorithm: draw slide outlines AFTER baking & protected region stamps
     if show_outline and outline_rgb is not None and outline_rects:
         for page_idx, rect in outline_rects:
             if 0 <= page_idx < len(out_doc):
                 out_doc[page_idx].draw_rect(rect, color=outline_rgb, width=0.75)
 
-    # 4. Stamp compact watermark LAST inside the existing bottom margin (zero extra space taken)
+    # Compute occupied slide bounds per output sheet for Auto-Space Page Numbers
+    sheet_bounds = {}
+    if outline_rects:
+        for page_idx, rect in outline_rects:
+            if page_idx not in sheet_bounds:
+                sheet_bounds[page_idx] = [rect.x0, rect.y0, rect.x1, rect.y1]
+            else:
+                b = sheet_bounds[page_idx]
+                b[0] = min(b[0], rect.x0)
+                b[1] = min(b[1], rect.y0)
+                b[2] = max(b[2], rect.x1)
+                b[3] = max(b[3], rect.y1)
+
+    # 4. Stamp compact watermark + Designed Auto-Space Page Numbers LAST
     wm_fontsize = 8.0 if n_up == 1 else 7.5
-    for out_page in out_doc:
+    total_sheets = len(out_doc)
+    for out_idx, out_page in enumerate(out_doc):
         stamp_watermark(out_page, custom_watermark, fontsize=wm_fontsize, x_margin=max(12.0, page_margin))
+        if page_num_style and page_num_style != 'none':
+            stamp_page_number(
+                out_page, out_idx, total_sheets,
+                style=page_num_style, pos=page_num_pos, start_num=page_num_start,
+                bounds=sheet_bounds.get(out_idx), gutter_type=gutter_type,
+                page_margin=page_margin
+            )
 
 
 def process_pdf_pages(
@@ -251,7 +506,8 @@ def process_pdf_pages(
     paper_size='a4', do_invert=True, page_margin=10, slide_gap=0,
     show_outline=True, outline_rgb=(0.0, 0.0, 0.0), grid_layout='auto',
     current_rect_idx=0, new_page=None, active_grid_rects=None,
-    outline_rects=None, whiten_rects=None, skip_invert_pages=None
+    outline_rects=None, whiten_rects=None, skip_invert_pages=None,
+    page_rotations=None, protect_regions=None, pending_protect_stamps=None
 ):
 
     def create_new_page(ref_w, ref_h):
@@ -272,8 +528,13 @@ def process_pdf_pages(
             continue
         page = doc[page_num]
 
-        slide_w = page.rect.width
-        slide_h = page.rect.height
+        rot = normalize_rotation(page_rotations.get(str(page_num), 0)) if page_rotations else 0
+        if rot in (90, 270):
+            slide_w = page.rect.height
+            slide_h = page.rect.width
+        else:
+            slide_w = page.rect.width
+            slide_h = page.rect.height
 
         if new_page is None or grid_rects is None:
             new_page, grid_rects, max_per_page = create_new_page(slide_w, slide_h)
@@ -294,13 +555,17 @@ def process_pdf_pages(
             target_rect.y0 + dy + fit_h
         )
 
-        new_page.show_pdf_page(render_rect, doc, page_num)
+        new_page.show_pdf_page(render_rect, doc, page_num, rotate=rot)
         page_do_invert = do_invert and (skip_invert_pages is None or page_num not in skip_invert_pages)
         apply_inversion(new_page, render_rect, page_do_invert)
         if outline_rects is not None:
             outline_rects.append((new_page.number, render_rect))
         if whiten_rects is not None and page_do_invert:
             whiten_rects.append((new_page.number, render_rect))
+        if pending_protect_stamps is not None and page_do_invert and protect_regions:
+            regs = protect_regions.get(str(page_num))
+            if isinstance(regs, list) and len(regs) > 0:
+                pending_protect_stamps.append((new_page.number, render_rect, page_num, rot, regs))
 
         current_rect_idx += 1
         if current_rect_idx >= max_per_page:
@@ -337,6 +602,14 @@ def process_pdf_endpoint():
     slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 0))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
     outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
+    page_num_style = request.form.get('page_num_style', 'none')
+    page_num_pos = request.form.get('page_num_pos', 'auto')
+    try:
+        page_num_start = max(1, int(request.form.get('page_num_start', 1)))
+    except ValueError:
+        page_num_start = 1
+    page_rotations = parse_json_dict(request.form.get('page_rotations', ''))
+    protect_regions = parse_json_dict(request.form.get('protect_regions', ''))
 
     temp_path = None
     doc = None
@@ -356,18 +629,25 @@ def process_pdf_endpoint():
         out_doc = fitz.open()
         outline_rects = []
         whiten_rects = []
+        pending_protect_stamps = []
         process_pdf_pages(
             doc, page_indices, n_up, orientation, gutter_type, out_doc,
             paper_size=paper_size, do_invert=do_invert, page_margin=page_margin,
             slide_gap=slide_gap, show_outline=show_outline, outline_rgb=outline_rgb,
             grid_layout=grid_layout, outline_rects=outline_rects,
-            whiten_rects=whiten_rects, skip_invert_pages=skip_pages_set
+            whiten_rects=whiten_rects, skip_invert_pages=skip_pages_set,
+            page_rotations=page_rotations, protect_regions=protect_regions,
+            pending_protect_stamps=pending_protect_stamps
         )
+
+        flush_protect_stamps(out_doc, doc, pending_protect_stamps, do_invert, whiten_bg, whiten_rects)
 
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects
+            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects,
+            page_num_style=page_num_style, page_num_pos=page_num_pos,
+            page_num_start=page_num_start, gutter_type=gutter_type
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
@@ -413,6 +693,12 @@ def merge_pdfs_endpoint():
     slide_gap = max(0.0, min(30.0, float(request.form.get('slide_gap', 0))))
     show_outline = request.form.get('show_outline', 'true') == 'true'
     outline_rgb = hex_to_rgb(request.form.get('outline_color', '#000000'))
+    page_num_style = request.form.get('page_num_style', 'none')
+    page_num_pos = request.form.get('page_num_pos', 'auto')
+    try:
+        page_num_start = max(1, int(request.form.get('page_num_start', 1)))
+    except ValueError:
+        page_num_start = 1
 
     temp_path = None
     out_doc = None
@@ -422,6 +708,8 @@ def merge_pdfs_endpoint():
         if tok.strip().isdigit()
     }
     skip_invert_page_maps = request.form.getlist('skip_invert_page_maps')
+    page_rotations_maps = request.form.getlist('page_rotations_maps')
+    protect_regions_maps = request.form.getlist('protect_regions_maps')
 
     try:
         out_doc = fitz.open()
@@ -440,6 +728,9 @@ def merge_pdfs_endpoint():
                     int(tok.strip()) for tok in file_skip_pages_raw.split(',')
                     if tok.strip().isdigit()
                 }
+                file_rotations = parse_json_dict(page_rotations_maps[index]) if index < len(page_rotations_maps) else {}
+                file_protect_regions = parse_json_dict(protect_regions_maps[index]) if index < len(protect_regions_maps) else {}
+                file_pending_stamps = []
                 if page_indices:
                     global_rect_idx, global_active_page, global_grid_rects = process_pdf_pages(
                         doc, page_indices, n_up, orientation, gutter_type, out_doc,
@@ -448,8 +739,12 @@ def merge_pdfs_endpoint():
                         grid_layout=grid_layout, current_rect_idx=global_rect_idx,
                         new_page=global_active_page, active_grid_rects=global_grid_rects,
                         outline_rects=outline_rects, whiten_rects=whiten_rects,
-                        skip_invert_pages=file_skip_pages_set
+                        skip_invert_pages=file_skip_pages_set,
+                        page_rotations=file_rotations,
+                        protect_regions=file_protect_regions,
+                        pending_protect_stamps=file_pending_stamps
                     )
+                    flush_protect_stamps(out_doc, doc, file_pending_stamps, file_do_invert, whiten_bg, whiten_rects)
             finally:
                 doc.close()
 
@@ -463,7 +758,9 @@ def merge_pdfs_endpoint():
         finalize_pdf_pages(
             out_doc, do_invert, custom_watermark, n_up,
             outline_rects=outline_rects, show_outline=show_outline, outline_rgb=outline_rgb,
-            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects
+            page_margin=page_margin, whiten_bg=whiten_bg, whiten_rects=whiten_rects,
+            page_num_style=page_num_style, page_num_pos=page_num_pos,
+            page_num_start=page_num_start, gutter_type=gutter_type
         )
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")

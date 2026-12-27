@@ -6,7 +6,7 @@ import {
   ChevronUp, ChevronDown, Trash2, Scissors, Zap, Pencil, Check,
   ZoomIn, ZoomOut, RotateCcw, ChevronLeft, ChevronRight, GripVertical,
   Sparkles, Maximize2, Sun, Moon, SlidersHorizontal, Plus, StopCircle,
-  Gamepad2, FilePlus2, ImagePlus
+  Gamepad2, FilePlus2, ImagePlus, RotateCw, Download, Shield, Copy, Hash
 } from 'lucide-react';
 
 const PORTRAIT_GRID_MAP = {
@@ -86,6 +86,28 @@ const PRINT_PRESETS = [
 const MM_TO_PT = 2.83464567;
 const PREFS_STORAGE_KEY = 'prepprint_smart_printer_prefs_v1';
 
+const PAGE_NUM_STYLES = [
+  { value: 'none', label: 'Off (No Numbers)' },
+  { value: 'minimal', label: 'Minimal (1, 2, 3)' },
+  { value: 'fraction', label: 'Counter (1 / 12)' },
+  { value: 'editorial', label: 'Textbook (— 1 —)' },
+  { value: 'pill', label: 'Module Pill ([ 01 ])' },
+  { value: 'circle', label: 'Circle Badge ((1))' },
+  { value: 'side_tab', label: 'Sideways Tab (| PAGE 01 / 12)' }
+];
+
+const PAGE_NUM_POSITIONS = [
+  { value: 'auto', label: 'Auto (Best Open Space)' },
+  { value: 'bottom_right', label: 'Bottom Right' },
+  { value: 'bottom_center', label: 'Bottom Center' },
+  { value: 'bottom_left', label: 'Bottom Left' },
+  { value: 'top_right', label: 'Top Right' },
+  { value: 'top_center', label: 'Top Center' },
+  { value: 'top_left', label: 'Top Left' },
+  { value: 'right_side', label: 'Right Margin (Sideways)' },
+  { value: 'left_side', label: 'Left Margin (Sideways)' }
+];
+
 const DEFAULT_PRINT_PREFS = {
   paperSize: 'a4',
   nUp: 1,
@@ -98,7 +120,10 @@ const DEFAULT_PRINT_PREFS = {
   outlineColor: '#000000',
   invertColors: true,
   whitenBg: true,
-  watermark: 'Optimized by PrepPrint.in'
+  watermark: 'Optimized by PrepPrint.in',
+  pageNumStyle: 'none',
+  pageNumPos: 'auto',
+  pageNumStart: 1
 };
 
 function loadSavedPrintPrefs() {
@@ -126,7 +151,10 @@ function loadSavedPrintPrefs() {
       outlineColor: hexOk ? parsed.outlineColor : DEFAULT_PRINT_PREFS.outlineColor,
       invertColors: typeof parsed.invertColors === 'boolean' ? parsed.invertColors : DEFAULT_PRINT_PREFS.invertColors,
       whitenBg: typeof parsed.whitenBg === 'boolean' ? parsed.whitenBg : DEFAULT_PRINT_PREFS.whitenBg,
-      watermark: typeof parsed.watermark === 'string' ? parsed.watermark.slice(0, 80) : DEFAULT_PRINT_PREFS.watermark
+      watermark: typeof parsed.watermark === 'string' ? parsed.watermark.slice(0, 80) : DEFAULT_PRINT_PREFS.watermark,
+      pageNumStyle: PAGE_NUM_STYLES.some(s => s.value === parsed.pageNumStyle) ? parsed.pageNumStyle : DEFAULT_PRINT_PREFS.pageNumStyle,
+      pageNumPos: PAGE_NUM_POSITIONS.some(p => p.value === parsed.pageNumPos) ? parsed.pageNumPos : DEFAULT_PRINT_PREFS.pageNumPos,
+      pageNumStart: Number.isFinite(Number(parsed.pageNumStart)) ? Math.max(1, Math.min(9999, Math.round(Number(parsed.pageNumStart)))) : DEFAULT_PRINT_PREFS.pageNumStart
     };
   } catch {
     return null;
@@ -475,6 +503,174 @@ async function renderPdfBytesThumbnails(pdfBytes) {
   return thumbs;
 }
 
+// Fast (<0.5ms) luminance check on thumbnail canvas to auto-detect whole white NCERT/DPP pages
+function sampleCanvasIsWhitePage(ctx, w, h) {
+  try {
+    if (!ctx || w < 10 || h < 10) return false;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const stepX = Math.max(1, Math.floor(w / 14));
+    const stepY = Math.max(1, Math.floor(h / 14));
+    let total = 0;
+    let bright = 0;
+    let lumSum = 0;
+    for (let y = stepY; y < h - stepY; y += stepY) {
+      for (let x = stepX; x < w - stepX; x += stepX) {
+        const idx = (y * w + x) * 4;
+        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        lumSum += lum;
+        if (lum > 185) bright++;
+        total++;
+      }
+    }
+    if (total === 0) return false;
+    return (bright / total) >= 0.68 && (lumSum / total) >= 180;
+  } catch {
+    return false;
+  }
+}
+
+// Rotate a thumbnail JPEG 90deg clockwise in browser for instant visual feedback
+async function rotateDataUrl90(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.height;
+      canvas.height = img.width;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(img, -img.width / 2, -img.height / 2);
+      const out = canvas.toDataURL('image/jpeg', 0.75);
+      canvas.width = 0;
+      canvas.height = 0;
+      resolve(out);
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+// Fast (~10ms) browser-side detector for pasted white NCERT cutouts on a dark slide
+async function detectWhiteCutoutBoxes(imageDataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 220;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(24, Math.round(img.width * scale));
+        const h = Math.max(24, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        canvas.width = 0;
+        canvas.height = 0;
+
+        // Build coarse grid (~28x20) of cell brightness
+        const cellSize = 8;
+        const cols = Math.max(4, Math.floor(w / cellSize));
+        const rows = Math.max(4, Math.floor(h / cellSize));
+        const grid = new Uint8Array(cols * rows);
+        let brightCells = 0;
+
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            let cellBright = 0;
+            let cellTotal = 0;
+            for (let dy = 0; dy < cellSize; dy += 2) {
+              const py = r * cellSize + dy;
+              if (py >= h) continue;
+              for (let dx = 0; dx < cellSize; dx += 2) {
+                const px = c * cellSize + dx;
+                if (px >= w) continue;
+                const i = (py * w + px) * 4;
+                const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                if (lum > 180) cellBright++;
+                cellTotal++;
+              }
+            }
+            if (cellTotal > 0 && cellBright / cellTotal >= 0.55) {
+              grid[r * cols + c] = 1;
+              brightCells++;
+            }
+          }
+        }
+
+        // If the whole slide is already mostly white, don't add partial cutout boxes
+        if (brightCells / (cols * rows) > 0.68) {
+          resolve([]);
+          return;
+        }
+
+        const visited = new Uint8Array(cols * rows);
+        const candidates = [];
+
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const startIdx = r * cols + c;
+            if (!grid[startIdx] || visited[startIdx]) continue;
+            const queue = [[r, c]];
+            visited[startIdx] = 1;
+            let minR = r, maxR = r, minC = c, maxC = c, count = 0;
+
+            while (queue.length > 0) {
+              const [cr, cc] = queue.pop();
+              count++;
+              if (cr < minR) minR = cr;
+              if (cr > maxR) maxR = cr;
+              if (cc < minC) minC = cc;
+              if (cc > maxC) maxC = cc;
+              const neighbors = [[cr - 1, cc], [cr + 1, cc], [cr, cc - 1], [cr, cc + 1]];
+              for (const [nr, nc] of neighbors) {
+                if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+                  const nIdx = nr * cols + nc;
+                  if (grid[nIdx] && !visited[nIdx]) {
+                    visited[nIdx] = 1;
+                    queue.push([nr, nc]);
+                  }
+                }
+              }
+            }
+
+            const boxW = maxC - minC + 1;
+            const boxH = maxR - minR + 1;
+            const boxArea = boxW * boxH;
+            const areaFrac = boxArea / (cols * rows);
+            const fillRatio = count / boxArea;
+
+            if (areaFrac >= 0.045 && areaFrac <= 0.78 && fillRatio >= 0.52 && boxW >= 2 && boxH >= 2) {
+              const pad = 0.006;
+              candidates.push({
+                area: areaFrac,
+                box: {
+                  id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  x0: clamp(minC / cols - pad, 0, 1),
+                  y0: clamp(minR / rows - pad, 0, 1),
+                  x1: clamp((maxC + 1) / cols + pad, 0, 1),
+                  y1: clamp((maxR + 1) / rows + pad, 0, 1)
+                }
+              });
+            }
+          }
+        }
+
+        candidates.sort((a, b) => b.area - a.area);
+        resolve(candidates.slice(0, 3).map(c => c.box));
+      } catch {
+        resolve([]);
+      }
+    };
+    img.onerror = () => resolve([]);
+    img.src = imageDataUrl;
+  });
+}
+
 function resolveGridDimensions(nUp, orientation, gridLayout, sheetW, sheetH, pageMargin, slideGap, gutterMargin, refW, refH) {
   const [baseRows, baseCols] = PORTRAIT_GRID_MAP[nUp] || [1, 1];
   if (baseRows === baseCols) return [baseRows, baseCols];
@@ -522,10 +718,21 @@ export function FileUpload() {
   const [whitenBg, setWhitenBg] = useState(initPrefs.whitenBg);
   const [showFineTune, setShowFineTune] = useState(false);
 
-  // Batch Intro/Outro cleaner flags
+  // Batch Intro/Outro & Auto-White Page cleaner flags
   const [autoSkipFirst, setAutoSkipFirst] = useState(false);
   const [autoSkipLast, setAutoSkipLast] = useState(false);
-  const autoSkipRef = useRef({ first: false, last: false });
+  const [autoProtectWhite, setAutoProtectWhite] = useState(true);
+  const autoSkipRef = useRef({ first: false, last: false, white: true });
+
+  // Designed Auto-Space Page Numbers
+  const [pageNumStyle, setPageNumStyle] = useState(initPrefs.pageNumStyle);
+  const [pageNumPos, setPageNumPos] = useState(initPrefs.pageNumPos);
+  const [pageNumStart, setPageNumStart] = useState(initPrefs.pageNumStart);
+
+  // Instant Download Again (for merged PDF) & Smart Render Wake-Up state
+  const [mergedDownload, setMergedDownload] = useState(null); // { url, filename }
+  const [isServerWaking, setIsServerWaking] = useState(false);
+  const blobUrlsRef = useRef(new Set());
 
   // Editable Divider Page Modal state
   const [showDividerModal, setShowDividerModal] = useState(false);
@@ -600,6 +807,14 @@ export function FileUpload() {
   const inspectPinchRef = useRef({ active: false, startDist: 0, startZoom: 1 });
   const activePdfDocRef = useRef({ fileId: null, pdf: null });
 
+  // Protect Region (Magic Window) state inside Slide Inspector
+  const [protectDrawMode, setProtectDrawMode] = useState(false);
+  const [draftProtectBox, setDraftProtectBox] = useState(null);
+  const [autoFindMsg, setAutoFindMsg] = useState('');
+  const [autoFindingBoxes, setAutoFindingBoxes] = useState(false);
+  const inspectStageRef = useRef(null);
+  const protectActionRef = useRef(null); // { mode: 'draw' | 'resize', startX, startY, regionId, origBox }
+
   const [splitStart, setSplitStart] = useState('');
   const [splitEnd, setSplitEnd] = useState('');
 
@@ -610,8 +825,28 @@ export function FileUpload() {
   useEffect(() => { sheetPanRef.current = sheetPan; }, [sheetPan]);
   useEffect(() => { inspectZoomRef.current = inspectZoom; }, [inspectZoom]);
   useEffect(() => { inspectPanRef.current = inspectPan; }, [inspectPan]);
-  useEffect(() => { autoSkipRef.current = { first: autoSkipFirst, last: autoSkipLast }; }, [autoSkipFirst, autoSkipLast]);
+  useEffect(() => { autoSkipRef.current = { first: autoSkipFirst, last: autoSkipLast, white: autoProtectWhite }; }, [autoSkipFirst, autoSkipLast, autoProtectWhite]);
   useEffect(() => { filesCountRef.current = files.length; }, [files.length]);
+
+  const registerBlobUrl = (url) => {
+    blobUrlsRef.current.add(url);
+    return url;
+  };
+
+  const revokeBlobUrl = (url) => {
+    if (!url) return;
+    blobUrlsRef.current.delete(url);
+    try { window.URL.revokeObjectURL(url); } catch {}
+  };
+
+  const revokeAllBlobUrls = () => {
+    blobUrlsRef.current.forEach((url) => {
+      try { window.URL.revokeObjectURL(url); } catch {}
+    });
+    blobUrlsRef.current.clear();
+  };
+
+  useEffect(() => () => revokeAllBlobUrls(), []);
 
   // Persist last-used print settings locally in browser (zero server overhead)
   const prefsDidMountRef = useRef(false);
@@ -624,11 +859,12 @@ export function FileUpload() {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({
         paperSize, nUp, orientation, gridLayout, gutterMargin,
         pageMargin, slideGap, showOutline, outlineColor,
-        invertColors, whitenBg, watermark
+        invertColors, whitenBg, watermark,
+        pageNumStyle, pageNumPos, pageNumStart
       }));
       setHasSavedPrefs(true);
     } catch {}
-  }, [paperSize, nUp, orientation, gridLayout, gutterMargin, pageMargin, slideGap, showOutline, outlineColor, invertColors, whitenBg, watermark]);
+  }, [paperSize, nUp, orientation, gridLayout, gutterMargin, pageMargin, slideGap, showOutline, outlineColor, invertColors, whitenBg, watermark, pageNumStyle, pageNumPos, pageNumStart]);
 
   const resetPrintPreferences = () => {
     if (isGlobalProcessing) return;
@@ -644,6 +880,9 @@ export function FileUpload() {
     setInvertColors(DEFAULT_PRINT_PREFS.invertColors);
     setWhitenBg(DEFAULT_PRINT_PREFS.whitenBg);
     setWatermark(DEFAULT_PRINT_PREFS.watermark);
+    setPageNumStyle(DEFAULT_PRINT_PREFS.pageNumStyle);
+    setPageNumPos(DEFAULT_PRINT_PREFS.pageNumPos);
+    setPageNumStart(DEFAULT_PRINT_PREFS.pageNumStart);
     try { window.localStorage.removeItem(PREFS_STORAGE_KEY); } catch {}
     setHasSavedPrefs(false);
   };
@@ -728,6 +967,133 @@ export function FileUpload() {
       });
       return updated;
     });
+  };
+
+  const toggleBatchProtectWhite = () => {
+    const next = !autoProtectWhite;
+    setAutoProtectWhite(next);
+    setPageMaps(prev => {
+      const updated = { ...prev };
+      files.forEach(f => {
+        if (f.isDivider) return;
+        const pages = updated[f.id];
+        if (!pages) return;
+        updated[f.id] = pages.map(p => (p.isAutoWhite ? { ...p, skipInvert: next } : p));
+      });
+      return updated;
+    });
+  };
+
+  const togglePageSkipInvert = (fileId, pageIdx) => {
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      list[pageIdx] = { ...list[pageIdx], skipInvert: !list[pageIdx].skipInvert };
+      return { ...prev, [fileId]: list };
+    });
+  };
+
+  const rotateModalPage = async (fileId, pageIdx) => {
+    const current = pageMaps[fileId]?.[pageIdx];
+    if (!current) return;
+    const nextRot = ((current.rotation || 0) + 90) % 360;
+    const rotatedThumb = current.thumbnail ? await rotateDataUrl90(current.thumbnail) : current.thumbnail;
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      // Clear protectRegions on rotation change so coordinates stay accurate
+      list[pageIdx] = { ...list[pageIdx], rotation: nextRot, thumbnail: rotatedThumb, protectRegions: [] };
+      return { ...prev, [fileId]: list };
+    });
+    setFiles(prev => prev.map(f => (f.id === fileId ? { ...f, status: 'idle', progress: 0 } : f)));
+  };
+
+  const addProtectRegion = (fileId, pageIdx, box) => {
+    if (!box || box.x1 - box.x0 < 0.02 || box.y1 - box.y0 < 0.02) return;
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      const existing = list[pageIdx].protectRegions || [];
+      list[pageIdx] = { ...list[pageIdx], protectRegions: [...existing, box] };
+      return { ...prev, [fileId]: list };
+    });
+    setFiles(prev => prev.map(f => (f.id === fileId ? { ...f, status: 'idle', progress: 0 } : f)));
+  };
+
+  const updateProtectRegion = (fileId, pageIdx, regionId, nextBox) => {
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      const updated = (list[pageIdx].protectRegions || []).map(r => (r.id === regionId ? { ...r, ...nextBox } : r));
+      list[pageIdx] = { ...list[pageIdx], protectRegions: updated };
+      return { ...prev, [fileId]: list };
+    });
+  };
+
+  const removeProtectRegion = (fileId, pageIdx, regionId) => {
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      const updated = (list[pageIdx].protectRegions || []).filter(r => r.id !== regionId);
+      list[pageIdx] = { ...list[pageIdx], protectRegions: updated };
+      return { ...prev, [fileId]: list };
+    });
+  };
+
+  const clearProtectRegions = (fileId, pageIdx) => {
+    setPageMaps(prev => {
+      const list = prev[fileId] ? [...prev[fileId]] : [];
+      if (!list[pageIdx]) return prev;
+      list[pageIdx] = { ...list[pageIdx], protectRegions: [] };
+      return { ...prev, [fileId]: list };
+    });
+  };
+
+  const copyProtectRegionsToNext = () => {
+    if (!activeModalFile || inspectPageIdx === null) return;
+    const list = pageMaps[activeModalFile.id] || [];
+    const cur = list[inspectPageIdx];
+    const nextIdx = inspectPageIdx + 1;
+    if (!cur?.protectRegions?.length || nextIdx >= list.length) return;
+    const clones = cur.protectRegions.map(r => ({
+      ...r,
+      id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    }));
+    setPageMaps(prev => {
+      const copy = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+      if (!copy[nextIdx]) return prev;
+      copy[nextIdx] = { ...copy[nextIdx], protectRegions: clones };
+      return { ...prev, [activeModalFile.id]: copy };
+    });
+    setInspectPageIdx(nextIdx);
+  };
+
+  const handleAutoFindWhiteBoxes = async () => {
+    if (!activeModalFile || inspectPageIdx === null || autoFindingBoxes) return;
+    const cur = pageMaps[activeModalFile.id]?.[inspectPageIdx];
+    const srcUrl = inspectHighResUrl || cur?.thumbnail;
+    if (!srcUrl) return;
+    setAutoFindingBoxes(true);
+    setAutoFindMsg('');
+    try {
+      const found = await detectWhiteCutoutBoxes(srcUrl);
+      if (found.length > 0) {
+        setPageMaps(prev => {
+          const copy = prev[activeModalFile.id] ? [...prev[activeModalFile.id]] : [];
+          if (!copy[inspectPageIdx]) return prev;
+          copy[inspectPageIdx] = { ...copy[inspectPageIdx], protectRegions: found };
+          return { ...prev, [activeModalFile.id]: copy };
+        });
+        setProtectDrawMode(true);
+        setAutoFindMsg(`Found ${found.length} white cutout${found.length > 1 ? 's' : ''}!`);
+      } else {
+        setProtectDrawMode(true);
+        setAutoFindMsg('No white box detected — drag a box manually.');
+      }
+      setTimeout(() => setAutoFindMsg(''), 3200);
+    } finally {
+      setAutoFindingBoxes(false);
+    }
   };
 
   // Open Divider Modal (Queue level: create new or edit existing divider)
@@ -1071,7 +1437,9 @@ export function FileUpload() {
         }
 
         const page = await pdf.getPage(inspectPageIdx + 1);
-        const viewport = page.getViewport({ scale: 2.0 });
+        const userRot = pageMaps[activeModalFile.id]?.[inspectPageIdx]?.rotation || 0;
+        const totalRot = ((page.rotate || 0) + userRot) % 360;
+        const viewport = page.getViewport({ scale: 2.0, rotation: totalRot });
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
         canvas.width = viewport.width;
@@ -1093,7 +1461,7 @@ export function FileUpload() {
 
     loadHighResPage();
     return () => { cancelled = true; };
-  }, [inspectPageIdx, activeModalFile]);
+  }, [inspectPageIdx, activeModalFile, activeModalFile && inspectPageIdx !== null ? pageMaps[activeModalFile.id]?.[inspectPageIdx]?.rotation : 0]);
 
   // Cursor-anchored mouse-wheel zoom for Slide Inspector Lightbox
   useEffect(() => {
@@ -1374,6 +1742,7 @@ export function FileUpload() {
             context.fillStyle = '#ffffff';
             context.fillRect(0, 0, canvas.width, canvas.height);
             await page.render({ canvasContext: context, viewport: viewport }).promise;
+            const isAutoWhite = sampleCanvasIsWhitePage(context, canvas.width, canvas.height);
             const thumbDataUrl = canvas.toDataURL('image/jpeg', 0.68);
             canvas.width = 0;
             canvas.height = 0;
@@ -1383,7 +1752,16 @@ export function FileUpload() {
               if (i === 1 && autoSkipRef.current.first) keep = false;
               if (i === totalPages && autoSkipRef.current.last) keep = false;
             }
-            pagesArray.push({ index: i - 1, displayNum: i, thumbnail: thumbDataUrl, keep });
+            pagesArray.push({
+              index: i - 1,
+              displayNum: i,
+              thumbnail: thumbDataUrl,
+              keep,
+              isAutoWhite,
+              skipInvert: isAutoWhite && autoSkipRef.current.white,
+              rotation: 0,
+              protectRegions: []
+            });
           }
           try { pdf.destroy(); } catch {}
           setPageMaps(prev => ({ ...prev, [id]: pagesArray }));
@@ -1499,6 +1877,8 @@ export function FileUpload() {
   const removeFile = (id) => {
     if (editingFileId === id) cancelRename();
     if (activeModalFile?.id === id) closeSliceModal();
+    const target = files.find(f => f.id === id);
+    if (target?.downloadUrl) revokeBlobUrl(target.downloadUrl);
     setFiles(prev => prev.filter(f => f.id !== id));
     setPageMaps(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
     setFileAspects(prev => { const copy = { ...prev }; delete copy[id]; return copy; });
@@ -1508,6 +1888,8 @@ export function FileUpload() {
     closeSliceModal();
     setShowSheetLightbox(false);
     setShowDividerModal(false);
+    revokeAllBlobUrls();
+    setMergedDownload(null);
     setFiles([]);
     setPageMaps({});
     setFileAspects({});
@@ -1667,6 +2049,29 @@ export function FileUpload() {
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
     formData.append('outline_color', outlineColor);
+    formData.append('page_num_style', pageNumStyle);
+    formData.append('page_num_pos', pageNumPos);
+    formData.append('page_num_start', pageNumStart);
+
+    const rotationsObj = {};
+    const protectObj = {};
+    if (filePages) {
+      filePages.forEach(p => {
+        if (!p.keep) return;
+        if (p.rotation) rotationsObj[String(p.index)] = p.rotation;
+        if (p.protectRegions && p.protectRegions.length > 0) {
+          protectObj[String(p.index)] = p.protectRegions.map(r => [r.x0, r.y0, r.x1, r.y1]);
+        }
+      });
+    }
+    if (Object.keys(rotationsObj).length > 0) formData.append('page_rotations', JSON.stringify(rotationsObj));
+    if (Object.keys(protectObj).length > 0) formData.append('protect_regions', JSON.stringify(protectObj));
+
+    setIsServerWaking(false);
+    const wakeTimer = setTimeout(() => {
+      setIsServerWaking(true);
+      updateFile({ statusText: 'Waking print server (~15s first run)...' });
+    }, 6000);
 
     const progressInterval = setInterval(() => {
       setFiles(prev => prev.map(f => (f.id === fileId && f.status === 'processing' && f.progress < 85) ? { ...f, progress: f.progress + 1 } : f));
@@ -1674,7 +2079,9 @@ export function FileUpload() {
 
     try {
       const response = await fetch(`${API_BASE}/api/v1/process-pdf`, { method: 'POST', body: formData, signal });
+      clearTimeout(wakeTimer);
       clearInterval(progressInterval);
+      setIsServerWaking(false);
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
         throw new Error(errData.error || 'Server busy or waking up. Try again.');
@@ -1692,18 +2099,22 @@ export function FileUpload() {
       }
       const pdfBlob = rawBlob.type === 'application/pdf' ? rawBlob : new Blob([rawBlob], { type: 'application/pdf' });
 
-      const downloadUrl = window.URL.createObjectURL(pdfBlob);
+      const existingUrl = files.find(f => f.id === fileId)?.downloadUrl;
+      if (existingUrl) revokeBlobUrl(existingUrl);
+      const downloadUrl = registerBlobUrl(window.URL.createObjectURL(pdfBlob));
+
       const link = document.createElement('a');
       link.href = downloadUrl;
       link.download = downloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 4000);
 
-      updateFile({ status: 'success', progress: 100, statusText: 'Complete!' });
+      updateFile({ status: 'success', progress: 100, statusText: 'Complete!', downloadUrl, downloadName });
     } catch (err) {
+      clearTimeout(wakeTimer);
       clearInterval(progressInterval);
+      setIsServerWaking(false);
       if (err.name === 'AbortError' || isCancelledRef.current) {
         updateFile({ status: 'idle', progress: 0, statusText: 'Cancelled — ready to adjust settings' });
       } else {
@@ -1743,23 +2154,44 @@ export function FileUpload() {
     formData.append('slide_gap', slideGap);
     formData.append('show_outline', showOutline);
     formData.append('outline_color', outlineColor);
+    formData.append('page_num_style', pageNumStyle);
+    formData.append('page_num_pos', pageNumPos);
+    formData.append('page_num_start', pageNumStart);
 
     files.forEach(f => {
       const fp = pageMaps[f.id] || [];
       const kept = fp.filter(p => p.keep);
       const explicitPages = fp.length > 0 && kept.length === 0 ? 'none' : kept.map(p => p.index).join(',');
       const skipPages = kept.filter(p => p.skipInvert).map(p => p.index).join(',');
+      const rotationsObj = {};
+      const protectObj = {};
+      kept.forEach(p => {
+        if (p.rotation) rotationsObj[String(p.index)] = p.rotation;
+        if (p.protectRegions && p.protectRegions.length > 0) {
+          protectObj[String(p.index)] = p.protectRegions.map(r => [r.x0, r.y0, r.x1, r.y1]);
+        }
+      });
       formData.append('page_maps', explicitPages);
       formData.append('skip_invert_page_maps', skipPages);
+      formData.append('page_rotations_maps', JSON.stringify(rotationsObj));
+      formData.append('protect_regions_maps', JSON.stringify(protectObj));
     });
 
+    setIsServerWaking(false);
+    const wakeTimer = setTimeout(() => {
+      setIsServerWaking(true);
+      setFiles(prev => prev.map(f => (f.status === 'processing' ? { ...f, statusText: 'Waking print server (~15s first run)...' } : f)));
+    }, 6000);
+
     const progressInterval = setInterval(() => {
-      setFiles(prev => prev.map(f => (f.status === 'processing' && f.progress < 85) ? { ...f, progress: f.progress + 1, statusText: 'Compiling layout...' } : f));
+      setFiles(prev => prev.map(f => (f.status === 'processing' && f.progress < 85) ? { ...f, progress: f.progress + 1 } : f));
     }, 800);
 
     try {
       const response = await fetch(`${API_BASE}/api/v1/merge-pdfs`, { method: 'POST', body: formData, signal });
+      clearTimeout(wakeTimer);
       clearInterval(progressInterval);
+      setIsServerWaking(false);
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
         throw new Error(errData.error || 'Merge failed. Server may be waking up.');
@@ -1775,18 +2207,22 @@ export function FileUpload() {
       }
       const pdfBlob = rawBlob.type === 'application/pdf' ? rawBlob : new Blob([rawBlob], { type: 'application/pdf' });
 
-      const downloadUrl = window.URL.createObjectURL(pdfBlob);
+      if (mergedDownload?.url) revokeBlobUrl(mergedDownload.url);
+      const downloadUrl = registerBlobUrl(window.URL.createObjectURL(pdfBlob));
+      setMergedDownload({ url: downloadUrl, filename: mergedDownloadName });
+
       const link = document.createElement('a');
       link.href = downloadUrl;
       link.download = mergedDownloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 4000);
 
       setFiles(prev => prev.map(f => ({ ...f, status: 'success', progress: 100, statusText: 'Merged!' })));
     } catch (err) {
+      clearTimeout(wakeTimer);
       clearInterval(progressInterval);
+      setIsServerWaking(false);
       if (err.name === 'AbortError' || isCancelledRef.current) {
         setFiles(prev => prev.map(f => ({ ...f, status: 'idle', progress: 0, statusText: 'Cancelled — ready to adjust settings' })));
       } else {
@@ -1966,6 +2402,127 @@ export function FileUpload() {
 
   const handleSheetPointerUp = () => {
     sheetDragRef.current.active = false;
+  };
+
+  const autoWhiteCount = files.reduce((sum, f) => {
+    if (f.isDivider) return sum;
+    return sum + (pageMaps[f.id] || []).filter(p => p.isAutoWhite).length;
+  }, 0);
+
+  const triggerSavedDownload = (url, filename) => {
+    if (!url) return;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename || 'PrepPrint_Document.pdf';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  // Helper to render live Page Number preview badge on Live Print Sheet
+  const renderSheetPageNumberPreview = (compact = false) => {
+    if (!pageNumStyle || pageNumStyle === 'none') return null;
+    const totalSheets = Math.max(1, estimatedSheets || 12);
+    const num = Math.max(1, Number(pageNumStart) || 1);
+    const total = num + totalSheets - 1;
+    const resolvedPos = pageNumPos === 'auto'
+      ? (pageNumStyle === 'side_tab' ? 'right_side' : 'bottom_right')
+      : pageNumPos;
+    const isSide = resolvedPos === 'right_side' || resolvedPos === 'left_side';
+
+    let label = String(num);
+    if (pageNumStyle === 'fraction') label = `${num} / ${total}`;
+    else if (pageNumStyle === 'editorial') label = `— ${num} —`;
+    else if (pageNumStyle === 'pill') label = String(num).padStart(2, '0');
+    else if (pageNumStyle === 'circle') label = String(num);
+    else if (pageNumStyle === 'side_tab') label = `PAGE ${String(num).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+
+    const posClass = {
+      bottom_right: compact ? 'bottom-0.5 right-1' : 'bottom-1.5 right-3',
+      bottom_center: compact ? 'bottom-0.5 left-1/2 -translate-x-1/2' : 'bottom-1.5 left-1/2 -translate-x-1/2',
+      bottom_left: compact ? 'bottom-0.5 left-1' : 'bottom-1.5 left-3',
+      top_right: compact ? 'top-0.5 right-1' : 'top-1.5 right-3',
+      top_center: compact ? 'top-0.5 left-1/2 -translate-x-1/2' : 'top-1.5 left-1/2 -translate-x-1/2',
+      top_left: compact ? 'top-0.5 left-1' : 'top-1.5 left-3',
+      right_side: compact ? 'right-0.5 top-1/2 -translate-y-1/2' : 'right-1.5 top-1/2 -translate-y-1/2',
+      left_side: compact ? 'left-0.5 top-1/2 -translate-y-1/2' : 'left-1.5 top-1/2 -translate-y-1/2'
+    }[resolvedPos] || 'bottom-1 right-2';
+
+    const styleClass =
+      pageNumStyle === 'pill'
+        ? 'px-1.5 py-0.5 rounded-full border border-slate-400 bg-slate-50 text-slate-800 font-bold'
+        : pageNumStyle === 'circle'
+          ? 'w-4 h-4 rounded-full border border-slate-700 bg-slate-50 text-slate-800 font-bold inline-flex items-center justify-center'
+          : pageNumStyle === 'side_tab'
+            ? 'border-l-2 border-slate-700 pl-1 text-slate-800 font-extrabold tracking-wider'
+            : 'text-slate-700 font-semibold';
+
+    return (
+      <div
+        className={`absolute ${posClass} pointer-events-none select-none z-10 ${compact ? 'text-[6px]' : 'text-[9px]'} ${styleClass}`}
+        style={isSide ? { writingMode: 'vertical-rl', transform: 'translateY(-50%) rotate(180deg)' } : undefined}
+      >
+        {label}
+      </div>
+    );
+  };
+
+  // Protect Region (Magic Window) pointer handlers on Slide Inspector image stage
+  const getNormalizedStagePoint = (clientX, clientY) => {
+    const el = inspectStageRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: clamp((clientX - rect.left) / rect.width, 0, 1),
+      y: clamp((clientY - rect.top) / rect.height, 0, 1)
+    };
+  };
+
+  const handleStagePointerDown = (e) => {
+    if (!protectDrawMode || !activeModalFile || inspectPageIdx === null) return;
+    e.stopPropagation();
+    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    protectActionRef.current = { mode: 'draw', startX: pt.x, startY: pt.y };
+    setDraftProtectBox({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
+  };
+
+  const handleStagePointerMove = (e) => {
+    const act = protectActionRef.current;
+    if (!act || !activeModalFile || inspectPageIdx === null) return;
+    e.stopPropagation();
+    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    if (act.mode === 'draw') {
+      setDraftProtectBox({
+        x0: Math.min(act.startX, pt.x),
+        y0: Math.min(act.startY, pt.y),
+        x1: Math.max(act.startX, pt.x),
+        y1: Math.max(act.startY, pt.y)
+      });
+    } else if (act.mode === 'resize') {
+      const nextX1 = clamp(pt.x, act.origBox.x0 + 0.03, 1);
+      const nextY1 = clamp(pt.y, act.origBox.y0 + 0.03, 1);
+      updateProtectRegion(activeModalFile.id, inspectPageIdx, act.regionId, { x1: nextX1, y1: nextY1 });
+    }
+  };
+
+  const handleStagePointerUp = (e) => {
+    const act = protectActionRef.current;
+    if (!act) return;
+    e.stopPropagation();
+    if (act.mode === 'draw' && draftProtectBox && activeModalFile && inspectPageIdx !== null) {
+      if (draftProtectBox.x1 - draftProtectBox.x0 >= 0.025 && draftProtectBox.y1 - draftProtectBox.y0 >= 0.025) {
+        addProtectRegion(activeModalFile.id, inspectPageIdx, {
+          id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          ...draftProtectBox
+        });
+      }
+    }
+    protectActionRef.current = null;
+    setDraftProtectBox(null);
   };
 
   // Reusable Print Settings Panel
@@ -2234,6 +2791,59 @@ export function FileUpload() {
                 className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all"
               />
             </div>
+
+            {/* Designed Auto-Space Page Numbers */}
+            <div className={`p-2.5 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50/50 dark:bg-gray-800/40 space-y-2 ${isCompactHero ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-1.5">
+                  <Hash className="w-3.5 h-3.5 text-blue-500" />
+                  <span>Sheet Page Numbers</span>
+                </span>
+                {pageNumStyle !== 'none' && (
+                  <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
+                    {pageNumPos === 'auto' ? 'Auto Open Space' : PAGE_NUM_POSITIONS.find(p => p.value === pageNumPos)?.label}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={pageNumStyle}
+                  onChange={(e) => setPageNumStyle(e.target.value)}
+                  disabled={isGlobalProcessing}
+                  className="w-full px-2.5 py-1.5 text-xs border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  {PAGE_NUM_STYLES.map(st => (
+                    <option key={st.value} value={st.value}>{st.label}</option>
+                  ))}
+                </select>
+                {pageNumStyle !== 'none' && (
+                  <select
+                    value={pageNumPos}
+                    onChange={(e) => setPageNumPos(e.target.value)}
+                    disabled={isGlobalProcessing}
+                    className="w-full px-2.5 py-1.5 text-xs border border-gray-300 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  >
+                    {PAGE_NUM_POSITIONS.map(pos => (
+                      <option key={pos.value} value={pos.value}>{pos.label}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              {pageNumStyle !== 'none' && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] text-gray-500 dark:text-gray-400">Start numbering at:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="9999"
+                    value={pageNumStart}
+                    disabled={isGlobalProcessing}
+                    onChange={(e) => setPageNumStart(Math.max(1, Math.min(9999, parseInt(e.target.value, 10) || 1)))}
+                    className="w-20 px-2 py-1 text-xs font-bold text-center border border-gray-300 dark:border-gray-700 rounded-md bg-white dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -2381,6 +2991,7 @@ export function FileUpload() {
               );
             })}
           </div>
+          {renderSheetPageNumberPreview(true)}
           <div className="absolute inset-0 bg-blue-600/0 group-hover:bg-blue-600/10 transition-colors flex items-center justify-center">
             <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-gray-900/80 text-white p-1 rounded-full shadow">
               <ZoomIn className="w-3.5 h-3.5" />
@@ -2500,6 +3111,20 @@ export function FileUpload() {
                   >
                     {autoSkipLast ? '✓ Skipping Last Page' : 'Skip Last (Thank You)'}
                   </button>
+                  {autoWhiteCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={toggleBatchProtectWhite}
+                      title="Keep detected full-white NCERT/DPP pages un-inverted"
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all ${
+                        autoProtectWhite
+                          ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                          : 'bg-gray-50 dark:bg-slate-800/60 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-blue-400'
+                      }`}
+                    >
+                      {autoProtectWhite ? `✓ ${autoWhiteCount} White Page${autoWhiteCount === 1 ? '' : 's'} Kept` : `Protect ${autoWhiteCount} White Page${autoWhiteCount === 1 ? '' : 's'}`}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2695,7 +3320,22 @@ export function FileUpload() {
                             </>
                           )}
                           {f.status === 'processing' && <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />}
-                          {f.status === 'success' && <CheckCircle className="w-4 h-4 text-green-500" />}
+                          {f.status === 'success' && (
+                            <div className="flex items-center gap-1">
+                              {f.downloadUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => triggerSavedDownload(f.downloadUrl, f.downloadName)}
+                                  title="Download again instantly"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Download</span>
+                                </button>
+                              )}
+                              <CheckCircle className="w-4 h-4 text-green-500" />
+                            </div>
+                          )}
                           {f.status === 'error' && <AlertCircle className="w-4 h-4 text-red-500" />}
                         </div>
                       </div>
@@ -2718,6 +3358,26 @@ export function FileUpload() {
 
             {/* Live Print Sheet Preview */}
             {renderLiveSheetPreview()}
+
+            {/* Instant Re-Download Banner for Merged PDF */}
+            {mergedDownload && isMerging && !isGlobalProcessing && (
+              <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/30">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                  <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                    Ready: {mergedDownload.filename}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => triggerSavedDownload(mergedDownload.url, mergedDownload.filename)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm flex-shrink-0 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Again</span>
+                </button>
+              </div>
+            )}
 
             {/* Desktop Primary CTA */}
             <div className="hidden lg:flex gap-3">
@@ -3136,7 +3796,7 @@ export function FileUpload() {
             <div className="w-full mt-4 space-y-3">
               <div className="space-y-1.5">
                 <div className="flex justify-between text-[11px] text-slate-400 font-bold px-1 tracking-wide">
-                  <span>Inverting Document Color Space...</span>
+                  <span>{isServerWaking ? 'Waking print server (~15s first run)...' : 'Inverting Document Color Space...'}</span>
                   <span className="text-blue-400">Swipe to slice</span>
                 </div>
                 <div className="w-full bg-slate-950 border border-slate-800 rounded-full h-2 p-0.5 overflow-hidden">
@@ -3166,7 +3826,7 @@ export function FileUpload() {
             <Loader2 className="w-4 h-4 text-blue-400 animate-spin flex-shrink-0" />
             <div className="min-w-0">
               <p className="text-xs font-bold truncate">Building your PDF...</p>
-              <p className="text-[11px] text-slate-400 truncate">Inverting &amp; arranging slides</p>
+              <p className="text-[11px] text-slate-400 truncate">{isServerWaking ? "Waking print server (~15s first run)..." : "Inverting & arranging slides"}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -3337,10 +3997,11 @@ export function FileUpload() {
                   })}
                 </div>
                 {watermark && (
-                  <div className="absolute bottom-1 right-2 text-[8px] font-semibold text-gray-400 pointer-events-none">
+                  <div className="absolute bottom-1 left-3 text-[8px] font-semibold text-gray-400 pointer-events-none">
                     {watermark}
                   </div>
                 )}
+                {renderSheetPageNumberPreview(false)}
               </div>
             </div>
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/80 text-[11px] text-slate-300 pointer-events-none">
@@ -3494,11 +4155,28 @@ export function FileUpload() {
                       onClick={(e) => togglePageSelection(activeModalFile.id, pIdx, e.shiftKey)}
                       className={`group relative border rounded-xl overflow-hidden cursor-pointer bg-white dark:bg-gray-900 select-none shadow-sm transition-all duration-200 hover:shadow-md ${page.keep ? 'border-gray-200 dark:border-gray-800 ring-2 ring-transparent hover:ring-blue-500' : 'border-red-300 dark:border-red-900 ring-2 ring-red-500 opacity-60'}`}
                     >
-                      {page.isInserted && (
-                        <span className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black uppercase tracking-wide shadow">
-                          Added
-                        </span>
-                      )}
+                      <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-1 max-w-[72%]">
+                        {page.isInserted && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black uppercase tracking-wide shadow">
+                            Added
+                          </span>
+                        )}
+                        {page.protectRegions && page.protectRegions.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase tracking-wide shadow">
+                            {page.protectRegions.length} Protected
+                          </span>
+                        )}
+                        {!page.isInserted && page.skipInvert && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[9px] font-black uppercase tracking-wide shadow">
+                            Original
+                          </span>
+                        )}
+                        {page.rotation > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800/85 text-white text-[9px] font-black shadow">
+                            {page.rotation}°
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         title="Inspect full slide"
@@ -3579,7 +4257,7 @@ export function FileUpload() {
       {/* High-Res Cursor-Anchored Slide Inspector Lightbox */}
       {inspectPageIdx !== null && activeModalFile && inspectedPage && (
         <div
-          onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); }}
+          onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); }}
           className="fixed inset-0 z-[70] bg-slate-950/90 backdrop-blur-md flex flex-col p-4"
         >
           <div
@@ -3597,22 +4275,88 @@ export function FileUpload() {
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
+                onClick={() => {
+                  const next = !protectDrawMode;
+                  setProtectDrawMode(next);
+                  if (next) {
+                    setInspectZoom(1);
+                    setInspectPan({ x: 0, y: 0 });
+                    setModalInvertPreview(true);
+                  }
+                }}
+                title="Drag a box over any NCERT cutout or diagram to keep it in original colors while inverting the rest"
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors ${
+                  protectDrawMode
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-300/60'
+                    : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>{protectDrawMode ? 'Drawing Box: ON' : 'Protect Region'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={autoFindingBoxes}
+                onClick={handleAutoFindWhiteBoxes}
+                title="Automatically detect pasted white NCERT cutouts on this dark slide"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1 transition-colors disabled:opacity-50"
+              >
+                {autoFindingBoxes ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>Auto-Find NCERT</span>
+              </button>
+              {inspectedPage.protectRegions && inspectedPage.protectRegions.length > 0 && inspectPageIdx < currentModalPages.length - 1 && (
+                <button
+                  type="button"
+                  onClick={copyProtectRegionsToNext}
+                  title="Copy protected box(es) to the next slide"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Copy ➔ Next</span>
+                </button>
+              )}
+              {inspectedPage.protectRegions && inspectedPage.protectRegions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => clearProtectRegions(activeModalFile.id, inspectPageIdx)}
+                  title="Clear all protected regions on this slide"
+                  className="px-2 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-red-600/80 text-red-300 hover:text-white transition-colors"
+                >
+                  Clear ({inspectedPage.protectRegions.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => rotateModalPage(activeModalFile.id, inspectPageIdx)}
+                title="Rotate this page 90° clockwise"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 transition-colors"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>Rotate</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => togglePageSkipInvert(activeModalFile.id, inspectPageIdx)}
+                title="Toggle whether this entire page stays original colors or inverts"
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors ${
+                  inspectedPage.skipInvert
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                }`}
+              >
+                {inspectedPage.skipInvert ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
+                <span>{inspectedPage.skipInvert ? 'Page: Original' : 'Page: Invert'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => togglePageSelection(activeModalFile.id, inspectPageIdx)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                   inspectedPage.keep
                     ? 'bg-red-600 hover:bg-red-700 text-white'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 }`}
               >
-                {inspectedPage.keep ? 'Mark as Delete' : 'Restore Page'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setModalInvertPreview(!modalInvertPreview)}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1"
-              >
-                {modalInvertPreview ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-blue-300" />}
-                <span>{modalInvertPreview ? 'Inverted' : 'Original'}</span>
+                {inspectedPage.keep ? 'Delete' : 'Restore'}
               </button>
               <button
                 type="button"
@@ -3645,7 +4389,7 @@ export function FileUpload() {
               </button>
               <button
                 type="button"
-                onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); }}
+                onClick={() => { setInspectPageIdx(null); setInspectHighResUrl(null); setProtectDrawMode(false); setDraftProtectBox(null); }}
                 className="ml-1 px-3 py-1.5 rounded-lg bg-white text-gray-900 font-bold text-xs hover:bg-gray-200"
               >
                 Close
@@ -3701,20 +4445,122 @@ export function FileUpload() {
               </div>
             )}
 
-            <img
-              src={inspectHighResUrl || inspectedPage.thumbnail}
-              alt={`Page ${inspectedPage.displayNum}`}
-              draggable={false}
-              className="max-h-[75vh] max-w-[90%] object-contain rounded shadow-2xl pointer-events-none transition-transform duration-75"
+            {autoFindMsg && (
+              <div className="absolute top-3 right-4 z-30 px-3 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-bold shadow-lg">
+                {autoFindMsg}
+              </div>
+            )}
+
+            <div
+              ref={inspectStageRef}
+              onPointerDown={handleStagePointerDown}
+              onPointerMove={handleStagePointerMove}
+              onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerUp}
+              className={`relative inline-flex items-center justify-center rounded shadow-2xl transition-transform duration-75 ${
+                protectDrawMode ? 'cursor-crosshair' : ''
+              }`}
               style={{
                 transform: `translate(${inspectPan.x}px, ${inspectPan.y}px) scale(${inspectZoom})`,
-                transformOrigin: 'center center',
-                filter: slidePreviewFilter(Boolean(activeModalFile.isDivider || inspectedPage.skipInvert), modalInvertPreview)
+                transformOrigin: 'center center'
               }}
-            />
+            >
+              {/* Base layer: inverted slide preview */}
+              <img
+                src={inspectHighResUrl || inspectedPage.thumbnail}
+                alt={`Page ${inspectedPage.displayNum}`}
+                draggable={false}
+                className="block max-h-[74vh] max-w-[90vw] sm:max-w-[82vw] object-contain rounded pointer-events-none select-none"
+                style={{
+                  filter: slidePreviewFilter(Boolean(activeModalFile.isDivider || inspectedPage.skipInvert), modalInvertPreview)
+                }}
+              />
 
-            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/80 text-[11px] text-slate-300 pointer-events-none">
-              Scroll to zoom at cursor · Drag to pan · ←/→ switch pages
+              {/* Magic Window layers: each protected region reveals exact un-inverted original colors */}
+              {modalInvertPreview && !activeModalFile.isDivider && !inspectedPage.skipInvert && (
+                <>
+                  {(inspectedPage.protectRegions || []).map((reg) => (
+                    <div key={reg.id} className="absolute inset-0 pointer-events-none">
+                      <img
+                        src={inspectHighResUrl || inspectedPage.thumbnail}
+                        alt=""
+                        draggable={false}
+                        className="block w-full h-full object-contain rounded select-none"
+                        style={{
+                          clipPath: `inset(${(reg.y0 * 100).toFixed(2)}% ${((1 - reg.x1) * 100).toFixed(2)}% ${((1 - reg.y1) * 100).toFixed(2)}% ${(reg.x0 * 100).toFixed(2)}%)`
+                        }}
+                      />
+                    </div>
+                  ))}
+                  {draftProtectBox && (
+                    <div className="absolute inset-0 pointer-events-none">
+                      <img
+                        src={inspectHighResUrl || inspectedPage.thumbnail}
+                        alt=""
+                        draggable={false}
+                        className="block w-full h-full object-contain rounded select-none"
+                        style={{
+                          clipPath: `inset(${(draftProtectBox.y0 * 100).toFixed(2)}% ${((1 - draftProtectBox.x1) * 100).toFixed(2)}% ${((1 - draftProtectBox.y1) * 100).toFixed(2)}% ${(draftProtectBox.x0 * 100).toFixed(2)}%)`
+                        }}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Interactive box outlines + delete + resize handles */}
+              {(inspectedPage.protectRegions || []).map((reg) => (
+                <div
+                  key={`box_${reg.id}`}
+                  className="absolute border-2 border-emerald-400 bg-emerald-400/5 rounded-sm z-20"
+                  style={{
+                    left: `${reg.x0 * 100}%`,
+                    top: `${reg.y0 * 100}%`,
+                    width: `${(reg.x1 - reg.x0) * 100}%`,
+                    height: `${(reg.y1 - reg.y0) * 100}%`
+                  }}
+                >
+                  <button
+                    type="button"
+                    title="Remove protected region"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeProtectRegion(activeModalFile.id, inspectPageIdx, reg.id);
+                    }}
+                    className="absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-md pointer-events-auto"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                  <div
+                    title="Drag to resize"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                      protectActionRef.current = { mode: 'resize', regionId: reg.id, origBox: { ...reg } };
+                    }}
+                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-sm bg-emerald-500 border-2 border-white shadow cursor-nwse-resize pointer-events-auto"
+                  />
+                </div>
+              ))}
+
+              {draftProtectBox && (
+                <div
+                  className="absolute border-2 border-dashed border-emerald-400 bg-emerald-400/10 pointer-events-none z-20"
+                  style={{
+                    left: `${draftProtectBox.x0 * 100}%`,
+                    top: `${draftProtectBox.y0 * 100}%`,
+                    width: `${(draftProtectBox.x1 - draftProtectBox.x0) * 100}%`,
+                    height: `${(draftProtectBox.y1 - draftProtectBox.y0) * 100}%`
+                  }}
+                />
+              )}
+            </div>
+
+            <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-slate-950/85 text-[11px] text-slate-300 pointer-events-none whitespace-nowrap">
+              {protectDrawMode
+                ? 'Drag over any NCERT cutout or diagram to keep original colors'
+                : 'Scroll to zoom · Drag to pan · ←/→ switch pages'}
             </div>
           </div>
         </div>
